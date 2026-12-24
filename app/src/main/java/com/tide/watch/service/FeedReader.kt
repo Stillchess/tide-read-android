@@ -1,0 +1,129 @@
+package com.tide.watch.service
+
+import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.graphics.Rect
+import android.os.PowerManager
+import android.util.Log
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import com.tide.watch.engine.CheckPolicy
+import com.tide.watch.engine.FeedCheck
+import com.tide.watch.engine.PageRecognizer
+import com.tide.watch.engine.Reason
+import com.tide.watch.engine.Snapshot
+
+internal data class Reading(
+    val reason: Reason,
+    val frame: Snapshot? = null,
+    val bounds: Rect = Rect(),
+    val id: Int = -1,
+    val windowRoot: AccessibilityNodeInfo? = null,
+)
+
+internal class FeedReader(private val service: AccessibilityService) {
+    private var continuedWindow = -1
+    var searchTerm = ""
+        set(value) {
+            field = value
+            continuedWindow = -1
+        }
+
+    fun afterSearchScroll(windowId: Int) {
+        if (searchTerm.isNotBlank()) continuedWindow = windowId
+    }
+
+    fun beforeOpeningNote() {
+        continuedWindow = -1
+    }
+
+    fun read(starting: Boolean): Reading {
+        val windows = service.windows.sortedByDescending { it.layer }
+        val top = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        val locked =
+            service.getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
+                !service.getSystemService(PowerManager::class.java).isInteractive
+        val blocking =
+            windows.any {
+                it.layer > (top?.layer ?: -1) && it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                    (it.isFocused || it.isActive)
+            }
+        val type = top?.type ?: -1
+        Log.i("TideCheck", "windowCount=${windows.size} topType=$type locked=$locked blocking=$blocking")
+        return when {
+            locked -> Reading(Reason.LOCKED)
+            blocking -> Reading(Reason.SYSTEM)
+            top == null -> Reading(Reason.NO_ROOT)
+            else -> inspect(top, starting)
+        }
+    }
+
+    private fun inspect(
+        window: AccessibilityWindowInfo,
+        starting: Boolean,
+    ): Reading {
+        val root = window.root ?: return Reading(Reason.NO_ROOT)
+        val app = root.packageName?.toString()
+        val target = app == PageRecognizer.TARGET
+        Log.i("TideCheck", "targetWindowFound=$target windowType=${window.type}")
+        if (!target) {
+            return Reading(CheckPolicy.missingTarget(starting))
+        }
+        val bounds = Rect()
+        window.getBoundsInScreen(bounds)
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val labels = mutableSetOf<String>()
+        val selected = mutableSetOf<String>()
+        queue.add(root)
+        var count = 0
+        var input = false
+        var hasList = false
+        val area = Rect()
+        while (queue.isNotEmpty() && count < FeedCheck.MAX_NODES) {
+            val node = queue.removeFirst()
+            count++
+            if (node.isVisibleToUser) {
+                if (node.isScrollable && node.className?.toString()?.endsWith("RecyclerView") == true) {
+                    node.getBoundsInScreen(area)
+                    if (area.height() > bounds.height() / 2 && area.width() > bounds.width() / 2) hasList = true
+                }
+                if (node.isPassword || node.isEditable && node.isFocused) {
+                    input = true
+                } else {
+                    listOfNotNull(node.text, node.contentDescription).forEach {
+                        val label = it.toString().trim()
+                        labels.add(label)
+                        if (node.isSelected) selected.add(label)
+                    }
+                }
+            }
+            repeat(node.childCount) { node.getChild(it)?.let(queue::add) }
+        }
+        val snapshot = FeedCheck.fromVisibleLabels(PageRecognizer.TARGET, labels, selected, hasList)
+        val raw = PageRecognizer.recognize(snapshot).screen
+        val screen = FeedCheck.classify(snapshot, hasList)
+        val hit = FeedCheck.explain(labels, selected)
+        Log.i("TideCheck", "nodeCount=$count raw=$raw screen=$screen list=$hasList $hit")
+        val result = CheckPolicy.reason(screen, screen == com.tide.watch.engine.Screen.FEED && "推荐页" in snapshot.labels)
+        val sameList = hasList && continuedWindow == window.id && continuedWindow >= 0
+        val resumed = FeedCheck.continuedSearch(snapshot, searchTerm, sameList)
+        val reason =
+            when {
+                CheckPolicy.terminal(result) -> result
+                queue.isNotEmpty() -> Reason.TOO_LARGE
+                input -> Reason.INPUT
+                bounds.isEmpty -> Reason.NO_ROOT
+                searchTerm.isBlank() -> result
+                FeedCheck.searchList(snapshot, hasList, searchTerm) -> Reason.READY
+                resumed -> Reason.READY
+                result == Reason.READY -> Reason.WAIT
+                else -> result
+            }
+        if (searchTerm.isNotBlank()) {
+            val query = searchTerm in labels
+            val tabs = "综合" in labels
+            Log.i("TideCheck", "query=$query tabs=$tabs sameList=$sameList resumed=$resumed decision=$reason")
+        }
+        return Reading(reason, snapshot, bounds, window.id, root)
+    }
+}

@@ -1,0 +1,177 @@
+package com.tide.watch.service
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Path
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import com.tide.watch.domain.elapsed
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+internal data class PanelState(
+    val message: String = "等待任务",
+    val seconds: Long = 0,
+    val used: Long = 0,
+    val limit: Long = 0,
+    val paused: Boolean = false,
+    val done: Boolean = false,
+)
+
+@Suppress("MagicNumber")
+internal class TidePanel(context: Context) : View(context) {
+    var state = PanelState()
+    var ball = false
+    var onAction: (Int) -> Unit = {}
+    var drag: (Int, Int, Boolean) -> Unit = { _, _, _ -> }
+    private val density = resources.displayMetrics.density
+    private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val red = 0xFFD7263D.toInt()
+    private val mint = 0xFF86DEC3.toInt()
+    private val white = 0xFFFFFFFF.toInt()
+    private val muted = 0xFFB8C6CF.toInt()
+    private val navy = 0xFF14202B.toInt()
+    private var startX = 0f
+    private var startY = 0f
+    private var moved = false
+    private var action = -1
+
+    fun dp(value: Int) = (value * density).roundToInt()
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.save()
+        canvas.scale(density, density)
+        if (ball) drawBall(canvas) else drawPanel(canvas, width / density)
+        canvas.restore()
+    }
+
+    private fun drawBall(c: Canvas) {
+        c.translate(width / density / 2, height / density / 2)
+        pen.style = Paint.Style.FILL
+        pen.color = red
+        c.drawCircle(0f, 0f, 23f, pen)
+        pen.style = Paint.Style.STROKE
+        pen.strokeWidth = 1.5f
+        pen.color = 0x99FFFFFF.toInt()
+        pen.pathEffect = DashPathEffect(floatArrayOf(4f, 4f), 0f)
+        c.drawCircle(0f, 0f, 26f, pen)
+        pen.pathEffect = null
+        pen.color = white
+        pen.strokeCap = Paint.Cap.ROUND
+        pen.strokeWidth = 2.5f
+        for (y in listOf(-3f, 4f)) {
+            val wave = Path()
+            wave.moveTo(-12f, y)
+            wave.cubicTo(-4f, y - 9f, 4f, y + 9f, 12f, y - 2f)
+            c.drawPath(wave, pen)
+        }
+    }
+
+    private fun color(
+        tint: Int,
+        outline: Boolean = false,
+    ) {
+        pen.style = if (outline) Paint.Style.STROKE else Paint.Style.FILL
+        pen.strokeWidth = 1f
+        pen.color = tint
+    }
+
+    private fun Canvas.label(
+        value: String,
+        x: Float,
+        y: Float,
+        size: Float,
+        tint: Int,
+        align: Paint.Align = Paint.Align.LEFT,
+    ) {
+        color(tint)
+        pen.textSize = size
+        pen.textAlign = align
+        drawText(value, x, y, pen)
+    }
+
+    private fun drawPanel(
+        c: Canvas,
+        w: Float,
+    ) {
+        color(0xF014202B.toInt())
+        c.drawRoundRect(1f, 1f, w - 1, 175f, 20f, 20f, pen)
+        color(0x24FFFFFF, true)
+        c.drawRoundRect(1f, 1f, w - 1, 175f, 20f, 20f, pen)
+        val phase =
+            when {
+                state.done -> "已停止"
+                state.paused -> "已暂停"
+                state.limit == 0L -> "待启动"
+                else -> "运行中"
+            }
+        color(0x301EAD85)
+        c.drawRoundRect(16f, 14f, 166f, 42f, 14f, 14f, pen)
+        c.label("●  $phase  ${elapsed(state.seconds)}", 27f, 33f, 12f, mint)
+        c.label("潮汐 · 推荐页", w - 16, 33f, 12f, muted, Paint.Align.RIGHT)
+        c.label("当前", 16f, 67f, 13f, muted)
+        c.label(state.message, 57f, 67f, 13f, mint)
+        val quota = if (state.limit == 0L) "等待任务" else "${elapsed(state.used)} / ${state.limit / 3600}h"
+        c.label("今日额度", 16f, 88f, 11f, muted)
+        c.label(quota, w - 16, 88f, 11f, muted, Paint.Align.RIGHT)
+        color(0x26FFFFFF)
+        c.drawRoundRect(16f, 97f, w - 16, 102f, 3f, 3f, pen)
+        val ratio = (state.used.toFloat() / state.limit.coerceAtLeast(1)).coerceIn(0f, 1f)
+        color(red)
+        c.drawRoundRect(16f, 97f, 16f + (w - 32) * ratio, 102f, 3f, 3f, pen)
+        buttons(c, w)
+    }
+
+    private fun buttons(
+        c: Canvas,
+        w: Float,
+    ) {
+        val span = (w - 48) / 3
+        val labels = listOf(if (state.paused) "继续" else "暂停", "收起", "熔断")
+        labels.forEachIndexed { i, value ->
+            val x = 16 + i * (span + 8)
+            color(listOf(white, 0x20FFFFFF, red)[i], i == 2)
+            c.drawRoundRect(x, 117f, x + span, 161f, 12f, 12f, pen)
+            c.label(value, x + span / 2, 144f, 14f, listOf(navy, white, 0xFFFF7081.toInt())[i], Paint.Align.CENTER)
+        }
+    }
+
+    private fun hit(event: MotionEvent): Int {
+        if (ball) return 1
+        val x = event.x / density - 16
+        val span = (width / density - 48) / 3
+        return (0..2).firstOrNull {
+            event.y / density in 117f..161f && x - it * (span + 8) in 0f..span
+        } ?: -1
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startX = event.rawX
+                startY = event.rawY
+                moved = false
+                action = hit(event)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val delta = abs(startX - event.rawX) + abs(startY - event.rawY)
+                if (delta > ViewConfiguration.get(context).scaledTouchSlop) moved = true
+                if (ball && moved) drag(event.rawX.toInt(), event.rawY.toInt(), false)
+            }
+            MotionEvent.ACTION_UP -> {
+                if (ball && moved) drag(event.rawX.toInt(), event.rawY.toInt(), true)
+                if (!moved && action == hit(event)) performClick()
+            }
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        if (action >= 0 && !state.done) onAction(action)
+        return true
+    }
+}

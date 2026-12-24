@@ -1,0 +1,3 @@
+<resources>
+    <string name="watch_description">仅在你启动检查后读取小红书当前页面的控件，识别推荐页并上滑，最多十次。切换应用或遇到验证时停止。页面文字不写入日志。</string>
+</resources>

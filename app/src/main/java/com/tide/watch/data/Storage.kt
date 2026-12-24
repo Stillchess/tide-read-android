@@ -1,0 +1,271 @@
+package com.tide.watch.data
+
+import android.content.Context
+import androidx.datastore.core.Serializer
+import androidx.datastore.dataStore
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.withTransaction
+import com.tide.watch.domain.WatchConfig
+import kotlinx.coroutines.flow.Flow
+import org.json.JSONObject
+import java.io.InputStream
+import java.io.OutputStream
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.TimeUnit
+
+internal object ConfigCodec : Serializer<WatchConfig> {
+    override val defaultValue = WatchConfig()
+
+    override suspend fun readFrom(input: InputStream): WatchConfig {
+        val data = JSONObject(input.readBytes().decodeToString())
+        return with(data) {
+            WatchConfig(
+                track = optString("track", defaultValue.track),
+                pace = optString("pace", defaultValue.pace),
+                videoStayMinSec = optInt("min", defaultValue.videoStayMinSec),
+                videoStayMaxSec = optInt("max", defaultValue.videoStayMaxSec),
+                autoPlayPause = optBoolean("auto", true),
+                allImages = optBoolean("allImages", defaultValue.allImages),
+                fullVideo = optBoolean("fullVideo", defaultValue.fullVideo),
+                quiet = optBoolean("quiet", true),
+                skipLive = optBoolean("skip", true),
+                skipAd = optBoolean("skip", true),
+                skipShopCard = optBoolean("skip", true),
+                dedupe = optBoolean("dedupe", true),
+                stopOnLimit = optBoolean("limit", true),
+                remoteKill = optBoolean("remote", false),
+                undo = optBoolean("undo", true),
+                screenshotOnError = optBoolean("screenshot", false),
+            )
+        }
+    }
+
+    override suspend fun writeTo(
+        t: WatchConfig,
+        output: OutputStream,
+    ) {
+        val data =
+            JSONObject()
+                .put("track", t.track)
+                .put("pace", t.pace)
+                .put("min", t.videoStayMinSec)
+                .put("max", t.videoStayMaxSec)
+                .put("auto", t.autoPlayPause)
+                .put("allImages", t.allImages)
+                .put("fullVideo", t.fullVideo)
+                .put("quiet", t.quiet)
+                .put("skip", t.skipLive)
+                .put("dedupe", t.dedupe)
+                .put("limit", t.stopOnLimit)
+                .put("remote", t.remoteKill)
+                .put("undo", t.undo)
+                .put("screenshot", t.screenshotOnError)
+        output.write(data.toString().encodeToByteArray())
+    }
+}
+
+internal val Context.configStore by dataStore("watch.json", ConfigCodec)
+
+@Entity
+internal data class KeywordEntity(
+    @PrimaryKey val word: String,
+    val excluded: Boolean,
+    val position: Int,
+    val status: String = "待轮换",
+    val seen: Int = 0,
+    val meanSeconds: Double = 0.0,
+    val videoRatio: Double = 0.0,
+)
+
+@Entity
+internal data class SeenNoteEntity(
+    @PrimaryKey val noteId: String,
+    val firstSeen: Long,
+)
+
+@Entity
+internal data class AuditLogEntity(
+    val time: Long,
+    val taskId: Long,
+    val action: String,
+    val kind: String = "动作",
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+)
+
+@Entity
+internal data class AlertEntity(
+    @PrimaryKey val id: String,
+    val time: Long,
+    val title: String,
+    val pending: Boolean,
+)
+
+@Entity
+internal data class TaskEntity(
+    @PrimaryKey val id: Long,
+    val started: Long,
+    val state: String,
+    val ended: Long? = null,
+    val demo: Boolean = true,
+    val watchSeconds: Long = 0,
+    val swipes: Int = 0,
+)
+
+@Dao
+internal interface TideDao {
+    @Query("SELECT * FROM TaskEntity WHERE demo=0 ORDER BY started DESC LIMIT 5000")
+    fun actualTasks(): Flow<List<TaskEntity>>
+
+    @Query("SELECT * FROM TaskEntity WHERE demo=0 AND started >= :since")
+    suspend fun recent(since: Long): List<TaskEntity>
+
+    @Query("UPDATE TaskEntity SET ended=:now, state='运行中断' WHERE demo=0 AND ended IS NULL")
+    suspend fun closeInterrupted(now: Long)
+
+    @Query("SELECT * FROM KeywordEntity ORDER BY position")
+    suspend fun keywords(): List<KeywordEntity>
+
+    @Query("DELETE FROM KeywordEntity")
+    suspend fun clearWords()
+
+    @Insert
+    suspend fun insertWords(rows: List<KeywordEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun remember(note: SeenNoteEntity): Long
+
+    @Query("SELECT EXISTS(SELECT 1 FROM SeenNoteEntity WHERE noteId=:key)")
+    suspend fun wasSeen(key: String): Boolean
+
+    @Query("SELECT * FROM AuditLogEntity ORDER BY id DESC LIMIT 500")
+    fun logs(): Flow<List<AuditLogEntity>>
+
+    @Query("DELETE FROM AuditLogEntity WHERE time < :cutoff")
+    suspend fun prune(cutoff: Long)
+
+    @Insert
+    suspend fun record(log: AuditLogEntity)
+
+    @Query("SELECT * FROM AlertEntity WHERE id='version-demo'")
+    suspend fun alert(): AlertEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveAlert(value: AlertEntity)
+
+    @Query("SELECT * FROM TaskEntity WHERE demo=1 ORDER BY id DESC LIMIT 1")
+    suspend fun last(): TaskEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveTask(task: TaskEntity)
+
+    @Query("SELECT * FROM TaskEntity WHERE demo=0 AND started >= :start AND started < :end")
+    suspend fun range(
+        start: Long,
+        end: Long,
+    ): List<TaskEntity>
+}
+
+@Database(
+    entities = [
+        KeywordEntity::class,
+        SeenNoteEntity::class,
+        AuditLogEntity::class,
+        AlertEntity::class,
+        TaskEntity::class,
+    ],
+    version = 1,
+    exportSchema = true,
+)
+internal abstract class TideDatabase : RoomDatabase() {
+    abstract fun dao(): TideDao
+}
+
+internal data class DailyTotal(val day: LocalDate, val seconds: Long, val swipes: Int)
+
+internal class LocalRepository(val db: TideDatabase) {
+    val dao = db.dao()
+
+    suspend fun week(
+        today: LocalDate,
+        zone: ZoneId,
+    ): List<DailyTotal> {
+        val first = today.minusDays(WEEK_OFFSET)
+        val rows =
+            dao.range(
+                first.atStartOfDay(zone).toInstant().toEpochMilli(),
+                today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+            )
+        val groups = rows.groupBy { Instant.ofEpochMilli(it.started).atZone(zone).toLocalDate() }
+        return (0L..WEEK_OFFSET).map { offset ->
+            val day = first.plusDays(offset)
+            val tasks = groups[day].orEmpty()
+            DailyTotal(day, tasks.sumOf { it.watchSeconds }, tasks.sumOf { it.swipes })
+        }
+    }
+
+    suspend fun words(
+        words: List<String>,
+        excluded: List<String>,
+    ) = db.withTransaction {
+        val previous = dao.keywords().associateBy { it.word }
+        val rows =
+            (words + excluded).mapIndexed { i, word ->
+                val old = previous[word] ?: KeywordEntity(word, false, i)
+                old.copy(position = i, excluded = i >= words.size)
+            }
+        dao.clearWords()
+        dao.insertWords(rows)
+    }
+
+    suspend fun initialize(
+        words: List<String>,
+        excluded: List<String>,
+        days: Int,
+    ) = db.withTransaction {
+        val now = System.currentTimeMillis()
+        if (dao.alert() == null) {
+            this@LocalRepository.words(words, excluded)
+            dao.saveAlert(AlertEntity("version-demo", now, "版本更新示例", true))
+        }
+        dao.prune(now - TimeUnit.DAYS.toMillis(days.toLong()))
+    }
+
+    suspend fun transition(
+        state: String,
+        ended: Boolean,
+    ) {
+        db.withTransaction {
+            val now = System.currentTimeMillis()
+            val old = dao.last()
+            val task =
+                if (old == null || old.ended != null) {
+                    TaskEntity(maxOf(now, (old?.id ?: 0L) + 1), now, state)
+                } else {
+                    old
+                }
+            dao.saveTask(task.copy(state = state, ended = if (ended) now else null))
+            dao.record(AuditLogEntity(now, task.id, state))
+        }
+    }
+
+    private companion object {
+        const val WEEK_OFFSET = 6L
+    }
+}
+
+internal fun openDatabase(context: Context) =
+    Room.databaseBuilder(
+        context.applicationContext,
+        TideDatabase::class.java,
+        "tide.db",
+    ).build()

@@ -1,0 +1,13 @@
+naming:
+  FunctionNaming:
+    ignoreAnnotated: ['Composable']
+complexity:
+  LongParameterList:
+    ignoreAnnotated: ['Composable']
+  TooManyFunctions:
+    thresholdInFiles: 16
+style:
+  MagicNumber:
+    ignoreAnnotated: ['Composable', 'Preview']
+  WildcardImport:
+    excludes: ['**/ui/**', '**/navigation/**']
