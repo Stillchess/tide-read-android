@@ -1,6 +1,9 @@
 package com.tide.watch.domain
 
 internal data class WatchConfig(
+    val rotationTerms: List<String> = emptyList(),
+    val rotateEvery: Int = 5,
+    val resumeSeconds: Int = 0,
     val searchTerm: String = "",
     val imagePercent: Int = 0,
     val videoPercent: Int = 0,

@@ -25,6 +25,7 @@ internal data class PanelState(
 internal class TidePanel(context: Context) : View(context) {
     var state = PanelState()
     var ball = false
+    var outside: (Long) -> Unit = {}
     var onAction: (Int) -> Unit = {}
     var drag: (Int, Int, Boolean) -> Unit = { _, _, _ -> }
     private val density = resources.displayMetrics.density
@@ -36,6 +37,8 @@ internal class TidePanel(context: Context) : View(context) {
     private val navy = 0xFF14202B.toInt()
     private var startX = 0f
     private var startY = 0f
+    var touching = false
+        private set
     private var moved = false
     private var action = -1
 
@@ -52,6 +55,7 @@ internal class TidePanel(context: Context) : View(context) {
         c.translate(width / density / 2, height / density / 2)
         pen.style = Paint.Style.FILL
         pen.color = red
+        pen.color = if (state.paused) 0xFFE2A53B.toInt() else red
         c.drawCircle(0f, 0f, 23f, pen)
         pen.style = Paint.Style.STROKE
         pen.strokeWidth = 1.5f
@@ -111,7 +115,7 @@ internal class TidePanel(context: Context) : View(context) {
         color(0x301EAD85)
         c.drawRoundRect(16f, 14f, 166f, 42f, 14f, 14f, pen)
         c.label("●  $phase  ${elapsed(state.seconds)}", 27f, 33f, 12f, mint)
-        c.label("潮汐 · 推荐页", w - 16, 33f, 12f, muted, Paint.Align.RIGHT)
+        c.label("潮汐 · 浏览", w - 16, 33f, 12f, muted, Paint.Align.RIGHT)
         c.label("当前", 16f, 67f, 13f, muted)
         c.label(state.message, 57f, 67f, 13f, mint)
         val quota = if (state.limit == 0L) "等待任务" else "${elapsed(state.used)} / ${state.limit / 3600}h"
@@ -129,28 +133,31 @@ internal class TidePanel(context: Context) : View(context) {
         c: Canvas,
         w: Float,
     ) {
-        val span = (w - 48) / 3
-        val labels = listOf(if (state.paused) "继续" else "暂停", "收起", "熔断")
+        val span = (w - 56) / 4
+        val labels = listOf(if (state.paused) "继续" else "暂停", "收起", "急停", "回应用")
         labels.forEachIndexed { i, value ->
             val x = 16 + i * (span + 8)
-            color(listOf(white, 0x20FFFFFF, red)[i], i == 2)
+            color(listOf(white, 0x20FFFFFF, red, 0x20FFFFFF)[i], i == 2)
             c.drawRoundRect(x, 117f, x + span, 161f, 12f, 12f, pen)
-            c.label(value, x + span / 2, 144f, 14f, listOf(navy, white, 0xFFFF7081.toInt())[i], Paint.Align.CENTER)
+            val tint = listOf(navy, white, 0xFFFF7081.toInt(), white)[i]
+            c.label(value, x + span / 2, 144f, 14f, tint, Paint.Align.CENTER)
         }
     }
 
     private fun hit(event: MotionEvent): Int {
         if (ball) return 1
         val x = event.x / density - 16
-        val span = (width / density - 48) / 3
-        return (0..2).firstOrNull {
+        val span = (width / density - 56) / 4
+        return (0..3).firstOrNull {
             event.y / density in 117f..161f && x - it * (span + 8) in 0f..span
         } ?: -1
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
+            MotionEvent.ACTION_OUTSIDE -> outside(event.eventTime)
             MotionEvent.ACTION_DOWN -> {
+                touching = true
                 startX = event.rawX
                 startY = event.rawY
                 moved = false
@@ -161,7 +168,13 @@ internal class TidePanel(context: Context) : View(context) {
                 if (delta > ViewConfiguration.get(context).scaledTouchSlop) moved = true
                 if (ball && moved) drag(event.rawX.toInt(), event.rawY.toInt(), false)
             }
+            MotionEvent.ACTION_CANCEL -> {
+                touching = false
+                action = -1
+                moved = false
+            }
             MotionEvent.ACTION_UP -> {
+                touching = false
                 if (ball && moved) drag(event.rawX.toInt(), event.rawY.toInt(), true)
                 if (!moved && action == hit(event)) performClick()
             }

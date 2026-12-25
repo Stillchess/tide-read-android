@@ -18,24 +18,31 @@ internal data class DeviceUiState(val name: String = Build.MODEL, val version: S
 @Composable
 internal fun DeviceScreen(model: DemoModel) {
     val device = DeviceUiState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val status by com.tide.watch.service.WatchService.status.collectAsState()
+    val power = context.getSystemService(android.os.PowerManager::class.java)
+    val battery = context.getSystemService(android.os.BatteryManager::class.java)
+    val capacity = battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    val ignored = power.isIgnoringBatteryOptimizations(context.packageName)
     TideCard {
         Text(device.name, style = Heading)
         Text("Android ${device.version}", color = Ink2)
-        TideRow("已连接", "2 小时 14 分")
-        TideRow("电量 / 温度", "78% · 37℃")
-        TidePill("ADB 在线 · 演示", Tone.OK)
+        TideRow("当前电量", if (capacity in 0..100) "$capacity%" else "未读取")
+        TideRow("当前赛道", model.content.track)
+        TideRow("任务状态", status.message)
     }
     TideCard {
-        TideRow("@潮汐笔记", "健康")
-        TideRow("垂直赛道", model.content.track)
-        TideRow("今日", "2h14m / 4h")
-        TideRow("登录态", "6 天前")
+        TideRow("无障碍服务", if (status.connected) "已连接" else "去开启") {
+            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        TideRow("悬浮窗", "由无障碍服务提供")
+        TideRow("电池优化", if (ignored) "已豁免" else "系统管理") {
+            val settings = android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+            runCatching { context.startActivity(android.content.Intent(settings)) }
+        }
+        TideRow("点赞、收藏与发布", "未启用")
     }
-    TideCard {
-        TideRow("@潮汐好物", "未启用")
-        TideButton("去启用", kind = Kind.GHOST, enabled = false) {}
-    }
-    TideBanner("当前仅支持单账号试点 · 账号和连接数据为示例")
+    TideBanner("小米设备可在系统设置的应用管理中检查自启动和省电策略。切换系统设置前请先暂停任务。")
 }
 
 @Preview(showBackground = true)

@@ -18,7 +18,7 @@ import com.tide.watch.engine.TrialPolicy
 import kotlinx.coroutines.delay
 import java.security.MessageDigest
 
-private data class Card(val key: String?, val node: AccessibilityNodeInfo?, val area: Rect)
+private data class Card(val key: String?, val node: AccessibilityNodeInfo?, val area: Rect, val media: DetailKind)
 
 private data class Detail(
     val kind: DetailKind,
@@ -44,9 +44,54 @@ internal class NoteTrial(
 ) {
     private val dao = (service.application as TideApp).storage.repository.dao
 
+    var completedType = ""
+        private set
+    private var requestedTab = ""
+    private var canRecover = false
+    private var sourceWindow = -1
+
+    fun alignSearch(frame: Reading): Boolean {
+        val term = reader.searchTerm
+        if (term.isBlank() || frame.reason != Reason.READY) return false
+        val root = frame.windowRoot ?: return false
+        val tabs =
+            when (strategy.mode) {
+                1 -> setOf("视频")
+                2 -> setOf("图文")
+                else -> setOf("综合", "全部")
+            }
+        val bar =
+            children(root).filter { node ->
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                rect.centerY() < frame.bounds.top + frame.bounds.height() / 4 &&
+                    (node.text?.toString() in tabs || node.contentDescription?.toString() in tabs)
+            }
+        val target = bar.singleOrNull() ?: return false
+        val parent = target.parent
+        val tab =
+            when {
+                target.isClickable -> target
+                parent != null && parent.isClickable && parent.childCount == 1 -> parent
+                else -> return false
+            }
+        if (target.isSelected || tab.isSelected) {
+            requestedTab = ""
+            return false
+        }
+        val request = "$term/${frame.id}/${strategy.mode}"
+        if (requestedTab == request) return false
+        val clicked = service.clickNode(tab)
+        if (clicked) requestedTab = request
+        android.util.Log.i("TideTrial", "alignMode=${strategy.mode} clicked=$clicked window=${frame.id}")
+        return clicked
+    }
+
     suspend fun run(window: Int): String {
         incomplete = null
         android.util.Log.i("TideTrial", "allImages=${strategy.allImages} fullVideo=${strategy.fullVideo}")
+        canRecover = false
+        sourceWindow = window
         emptyReason = "未找到可确认的笔记封面"
         val card = choose(window) ?: return emptyReason
         if (!service.withinLimits(strategy) || !ready()) return "已达到限制"
@@ -56,16 +101,38 @@ internal class NoteTrial(
             } ?: return "列表已变化"
         val opened =
             if (current.node != null) {
-                current.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                service.clickNode(current.node)
             } else {
                 service.tapCover(current.area, window)
             }
         android.util.Log.i("TideTrial", "coverGesture=${current.node == null} opened=$opened")
         if (!opened) return "封面未能打开"
+        canRecover = true
         reader.beforeOpeningNote()
         progress("正在识别笔记")
-        val detail = waitForDetail() ?: return "详情未确认，已停止"
+        val detail = waitForDetail() ?: return "详情未确认"
+        return watchAndReturn(detail, window, card.key)
+    }
+
+    fun isDetail(frame: Reading): Boolean =
+        frame.reason in setOf(Reason.UNKNOWN, Reason.WAIT) && inspect()?.windowId == frame.id
+
+    suspend fun resumeDetail(window: Int): String {
+        canRecover = false
+        incomplete = null
+        if (!service.withinLimits(strategy) || !ready()) return "恢复等待"
+        val detail = inspect() ?: return "页面待确认"
+        if (detail.windowId != window) return "窗口变化"
+        return watchAndReturn(detail, sourceWindow.takeIf { it >= 0 } ?: window, null)
+    }
+
+    private suspend fun watchAndReturn(
+        detail: Detail,
+        window: Int,
+        key: String?,
+    ): String {
         val message = if (detail.kind == DetailKind.VIDEO) "视频" else "图文"
+        completedType = "完成$message"
         record("确认$message")
         skipped = false
         val success =
@@ -80,50 +147,197 @@ internal class NoteTrial(
                 service.stopStay()
             }
         if (!success) return incomplete ?: "页面发生变化或达到限制"
-        if (!skipped && strategy.commentDepth > 0 && detail.kind == DetailKind.IMAGE && !readComments()) {
-            return "评论区已变化"
+        if (!skipped && strategy.commentDepth > 0 && detail.kind == DetailKind.VIDEO) {
+            if (!readVideoComments(detail.windowId)) return "请确认视频评论页"
         }
-        if (!skipped) card.key?.let { dao.remember(SeenNoteEntity(it, System.currentTimeMillis())) }
-        if (!ready() || (inspect()?.kind != detail.kind && !commentVisible())) return "已停留，页面已变化"
+        val readBody = !skipped && strategy.commentDepth > 0 && detail.kind == DetailKind.IMAGE
+        val knownNote = readBody && detail.windowId >= 0 && detail.windowId == service.noteActivityWindow
+        val commentsChanged = readBody && !readComments(detail.windowId)
+        if (!ready() || !service.withinLimits(strategy) || !ready()) return "等待重新识别"
+        if (readBody) {
+            android.util.Log.i(
+                "TideTrial",
+                "commentsChanged=$commentsChanged knownNote=$knownNote id=${detail.windowId}",
+            )
+            if (!confirmAfterComments(detail, knownNote)) return "评论区已变化"
+        }
+        if (!ready()) return "等待恢复"
+        val current = reader.read(false)
+        if (current.id != detail.windowId || current.reason !in setOf(Reason.UNKNOWN, Reason.WAIT)) {
+            return "已停留，窗口发生变化"
+        }
+        if (!sameDetail(current, detail) && !(readBody && commentWindow(current, knownNote))) return "已停留，页面已变化"
+        canRecover = false
         if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) return "返回未成功"
+        android.util.Log.i("TideTrial", "backSent=true detail=${detail.windowId} source=$window")
+        reader.awaitSearchReturn(window)
         repeat(POLLS) {
             delay(TICK)
-            if (reader.read(false).reason == Reason.READY) {
+            if (!ready()) return "已停止"
+            val list = reader.read(false)
+            if (com.tide.watch.engine.CheckPolicy.terminal(list.reason)) return list.reason.message
+            if (list.reason == Reason.READY) {
+                if (!skipped) key?.let { dao.remember(SeenNoteEntity(it, System.currentTimeMillis())) }
                 return if (skipped) "已跳过并返回" else "单篇完成 · 已返回"
             }
         }
         return "已停留，返回待确认"
     }
 
-    private fun commentVisible(): Boolean {
-        if (strategy.commentDepth == 0) return false
+    suspend fun recoverKnownPage(): Boolean {
+        if (!canRecover || !service.withinLimits(strategy) || !ready()) return false
         val frame = reader.read(false)
-        return commentPage(frame)
+        val snapshot = frame.frame ?: return false
+        if (!PageSafety.canReturn(snapshot, frame.reason)) {
+            if (!PageSafety.adDetail(snapshot, frame.reason)) return false
+            delay(TICK)
+            if (!ready()) return false
+            val check = reader.read(false)
+            if (check.id != frame.id || !PageSafety.adDetail(check.frame ?: return false, check.reason)) return false
+        }
+        canRecover = false
+        if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) return false
+        reader.awaitSearchReturn(sourceWindow)
+        record("恢复 · 离开误入页面")
+        delay(SECOND)
+        return true
+    }
+
+    private suspend fun readVideoComments(window: Int): Boolean {
+        if (!service.withinLimits(strategy) || !ready()) return false
+        val current = reader.read(false)
+        if (current.id != window || inspect()?.kind != DetailKind.VIDEO) return false
+        val root = current.windowRoot ?: return false
+        val button =
+            children(root).singleOrNull { node ->
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                node.isClickable && node.isEnabled && rect.centerX() > current.bounds.centerX() &&
+                    listOfNotNull(node.text, node.contentDescription).any { PageSafety.commentButton(it.toString()) }
+            } ?: return true
+        if (current.frame?.labels?.let(PageSafety::commentSheet) == true) return true
+        if (!service.clickNode(button)) return true
+        delay(SECOND)
+        if (!ready()) return false
+        val sheet = reader.read(false)
+        val labels = sheet.frame?.labels ?: return false
+        if (!PageSafety.commentSheet(labels) || !videoSheet(sheet)) return false
+        if (!readComments(sheet.id, true) || !ready()) return false
+        val after = reader.read(false)
+        if (after.id != sheet.id || !videoSheet(after)) return false
+        if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) return false
+        delay(SECOND)
+        if (!ready()) return false
+        val returned = reader.read(false)
+        return returned.id == window && !videoSheet(returned) && inspect()?.kind == DetailKind.VIDEO
+    }
+
+    private fun videoSheet(frame: Reading): Boolean {
+        val snapshot = frame.frame ?: return false
+        return frame.reason in setOf(Reason.UNKNOWN, Reason.WAIT) &&
+            PageRecognizer.recognize(snapshot).screen in setOf(Screen.UNKNOWN, Screen.VIDEO) &&
+            PageSafety.commentSheet(snapshot.labels)
+    }
+
+    private fun commentWindow(
+        frame: Reading,
+        knownNote: Boolean,
+    ): Boolean {
+        val snapshot = frame.frame ?: return false
+        val sameActivity = knownNote && frame.id == service.noteActivityWindow
+        return PageSafety.scrolledNote(snapshot, frame.reason, sameActivity)
+    }
+
+    private suspend fun confirmAfterComments(
+        detail: Detail,
+        knownNote: Boolean,
+    ): Boolean {
+        var matches = 0
+        repeat(3) {
+            delay(TICK)
+            if (!ready()) return false
+            val frame = reader.read(false)
+            if (frame.id != detail.windowId || frame.reason !in setOf(Reason.UNKNOWN, Reason.WAIT)) return false
+            if (sameDetail(frame, detail)) return true
+            matches = if (commentWindow(frame, knownNote)) matches + 1 else 0
+            if (matches >= 2) return true
+        }
+        return false
+    }
+
+    private fun sameDetail(
+        frame: Reading,
+        detail: Detail,
+    ): Boolean {
+        val snapshot = frame.frame ?: return false
+        val screen = PageRecognizer.recognize(snapshot).screen
+        if (screen !in setOf(Screen.UNKNOWN, Screen.IMAGE, Screen.VIDEO)) return false
+        val observed = inspect()
+        if (observed != null) return observed.windowId == detail.windowId && observed.kind == detail.kind
+        if (strategy.commentDepth == 0 || detail.kind != DetailKind.IMAGE) return false
+        val labels = snapshot.labels
+        if (labels.any { it in setOf("首页", "搜索结果", "综合", "发现", "推荐页") }) return false
+        return commentPage(frame) ||
+            (labels.any { it.startsWith("说点什么") } && labels.any { it == "回复" || it == "展开回复" })
     }
 
     private fun commentPage(frame: Reading): Boolean {
         val snapshot = frame.frame ?: return false
         if (frame.reason !in setOf(Reason.WAIT, Reason.UNKNOWN)) return false
         if (PageRecognizer.recognize(snapshot).screen !in setOf(Screen.UNKNOWN, Screen.IMAGE)) return false
-        return snapshot.labels.any { it == "返回" || it == "返回上一页" } &&
+        return (
+            snapshot.labels.any { it == "返回" || it == "返回上一页" } ||
+                TrialPolicy.explicitIndex(snapshot.labels) != null
+        ) &&
             snapshot.labels.any { it.contains("条评论") || it == "回复" || it.contains("说点什么") }
     }
 
-    private suspend fun readComments(): Boolean {
-        var previous: Set<String>? = null
-        var limit = strategy.commentDepth
-        repeat(strategy.commentDepth) { step ->
-            if (!ready() || !service.withinLimits(strategy)) return false
+    private suspend fun readComments(
+        window: Int,
+        video: Boolean = false,
+    ): Boolean {
+        val viewport = CommentViewport()
+        var moved = false
+        var limit = if (video) minOf(strategy.commentDepth, VIDEO_SCROLLS) else strategy.commentDepth
+        var comments = 0
+        var body = 0
+        while (comments < limit) {
+            if (!service.withinLimits(strategy) || !ready()) return false
             val frame = reader.read(false)
             val labels = frame.frame?.labels ?: return false
-            if (!commentPage(frame)) return step == 0
+            if (frame.id != window) return false
+            if (video && !videoSheet(frame)) return false
+            if (!video && !commentPage(frame)) return !moved
+            val end = viewport.end(labels)
+            if (end != null) {
+                android.util.Log.i("TideTrial", "commentEnd=$end segments=$comments window=$window")
+                return true
+            }
+            val anchor =
+                frame.windowRoot?.let { root ->
+                    children(root).firstNotNullOfOrNull { node ->
+                        val text = (node.text ?: node.contentDescription)?.toString().orEmpty()
+                        if (!text.contains("条评论")) return@firstNotNullOfOrNull null
+                        val rect = Rect()
+                        node.getBoundsInScreen(rect)
+                        (rect.centerY() - frame.bounds.top).toFloat() / frame.bounds.height()
+                    }
+                }
             limit = minOf(limit, PhonePolicy.comments(labels, strategy.commentDepth))
-            if (step >= limit || labels == previous) return true
-            previous = labels
-            progress("阅读评论 ${step + 1}/$limit")
-            if (!service.scrollComments(frame.bounds)) return false
-            delay(strategy.commentMs)
-            record("评论区滚动 ${step + 1} 次")
+            if (limit <= comments) return true
+            val readingBody = !video && comments == 0 && ReadingPolicy.body(labels, anchor)
+            if (readingBody && body >= MAX_BODY) return true
+            val message = if (readingBody) "正文阅读 ${++body}" else "阅读评论 ${++comments}/$limit"
+            progress(message)
+            service.beginStay()
+            try {
+                if (!service.scrollComments(frame.bounds)) return false
+                moved = true
+                delay(if (readingBody) BODY_MS else strategy.commentMs)
+            } finally {
+                service.stopStay()
+            }
+            record(message)
         }
         return true
     }
@@ -196,7 +410,7 @@ internal class NoteTrial(
             ticks++
             if (!ready()) return false
             val next = inspect() ?: return false
-            if (next.kind != DetailKind.VIDEO) return false
+            if (next.kind != DetailKind.VIDEO || next.windowId != detail.windowId) return false
             time = next.playback
             fraction = next.fraction
         }
@@ -244,8 +458,9 @@ internal class NoteTrial(
                 record("未定位图片区域，保留本页并返回")
                 return true
             }
-            current = turn(pageNow.copy(swipeArea = area), position)
+            current = turnWithResume(pageNow.copy(swipeArea = area), position)
                 ?: return unfinished("翻页未确认 ${position.first}/${position.second}")
+            record("图文翻页已确认")
         }
         return true
     }
@@ -277,19 +492,32 @@ internal class NoteTrial(
         return null
     }
 
+    private suspend fun turnWithResume(
+        detail: Detail,
+        index: Pair<Int, Int>,
+    ): Detail? {
+        if (!service.withinLimits(strategy) || !ready()) return null
+        val next = turn(detail, index)
+        if (next != null || !ready()) return next
+        val check = inspect()
+        if (check != null && check.windowId == detail.windowId && advanced(check, index)) return check
+        return null
+    }
+
     private suspend fun turn(
         detail: Detail,
         index: Pair<Int, Int>,
     ): Detail? {
         val area = detail.swipeArea ?: return null
         val result = service.turn(area)
-        if (result == Reason.PAUSED) return null
+        if (result == Reason.PAUSED || result == Reason.CANCELLED) return null
         if (result != Reason.READY) {
             if (!ready()) return null
             val retry = inspect() ?: return null
             if (retry.windowId != detail.windowId) return null
             if (advanced(retry, index)) return retry
             if (retry.index != index || result == Reason.TIMEOUT) return null
+            if (!ready()) return null
             val fresh = retry.pager ?: return null
             if (!fresh.isScrollable || !fresh.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return null
         }
@@ -315,6 +543,7 @@ internal class NoteTrial(
         val nodes = children(root)
         val screen = PageRecognizer.recognize(snapshot).screen
         TrialDiagnostics.report(nodes, snapshot.labels, screen.name)
+        if (PageSafety.canReturn(snapshot, frame.reason)) return null
         val allowed = screen in setOf(Screen.UNKNOWN, Screen.IMAGE, Screen.VIDEO, Screen.FEED)
         if (!allowed || frame.reason !in setOf(Reason.READY, Reason.UNKNOWN, Reason.WAIT)) return null
         val back = snapshot.labels.any { it == "返回" || it == "返回上一页" }
@@ -444,7 +673,11 @@ internal class NoteTrial(
     private suspend fun choose(window: Int): Card? {
         repeat(3) {
             if (!ready()) return null
-            val options = cards(window)
+            val prefer = strategy.preferredMedia()
+            val options =
+                cards(window).filter {
+                    strategy.mode == 0 || it.media == DetailKind.UNKNOWN || it.media == prefer
+                }.sortedByDescending { it.media == prefer }
             android.util.Log.i("TideTrial", "candidates=${options.size}")
             for (card in options) {
                 if (card.key == null || !dedupe || !dao.wasSeen(card.key)) return card
@@ -458,12 +691,36 @@ internal class NoteTrial(
         return null
     }
 
+    private fun minCoverRow(
+        nodes: List<AccessibilityNodeInfo>,
+        bounds: Rect,
+    ): Int {
+        if (reader.searchTerm.isBlank()) return bounds.top
+        var minimum = bounds.top + (bounds.height() * HEADER_PART).toInt()
+        for (node in nodes) {
+            val labels = listOfNotNull(node.text, node.contentDescription).map { it.toString() }
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.top > bounds.centerY()) continue
+            val offset =
+                when {
+                    labels.any(PhonePolicy::aiCard) -> AI_MARGIN
+                    labels.any { it in setOf("综合", "最新", "最热", "筛选") } -> FILTER_MARGIN
+                    else -> continue
+                }
+            minimum = maxOf(minimum, rect.bottom + (bounds.height() * offset).toInt())
+        }
+        return minimum
+    }
+
     private fun cards(window: Int): List<Card> {
         val frame = reader.read(false)
         if (frame.reason != Reason.READY || frame.id != window) return emptyList()
         val root = frame.windowRoot ?: return emptyList()
+        val visible = children(root)
+        val minimum = minCoverRow(visible, frame.bounds)
         val lists =
-            children(root).filter {
+            visible.filter {
                 val area = Rect()
                 it.getBoundsInScreen(area)
                 it.isScrollable &&
@@ -479,6 +736,7 @@ internal class NoteTrial(
             } ?: return emptyList()
         android.util.Log.i("TideTrial", "listChildren=${list.childCount}")
         return (0 until list.childCount).mapNotNull { list.getChild(it)?.let { node -> card(node, frame.bounds) } }
+            .filter { it.area.centerY() > minimum }
     }
 
     private fun card(
@@ -489,7 +747,9 @@ internal class NoteTrial(
         val labels = nodes.flatMap { listOfNotNull(it.text, it.contentDescription) }.map { it.toString() }.toSet()
         val area = Rect()
         node.getBoundsInScreen(area)
+        if (reader.searchTerm.isNotBlank() && labels.any { PhonePolicy.aiCard(it) }) return null
         val large = TrialPolicy.coverShape(area.width(), area.height(), bounds.width(), bounds.height())
+        val media = ReadingPolicy.media(labels)
         val target = nodes.firstOrNull { isCover(it, bounds) }
         val description =
             sequenceOf(node.contentDescription, target?.contentDescription)
@@ -528,11 +788,11 @@ internal class NoteTrial(
                         image.width() >= area.width() / 2 && image.height() >= area.height() / 2
                 }
             if (!cover || !TrialPolicy.candidate(labels, excluded.filter { it.isNotBlank() })) return null
-            return Card(null, target, area)
+            return Card(null, target, area, media)
         }
         if (target != null && result != "READY") return null
         val digest = MessageDigest.getInstance("SHA-256").digest(description.toByteArray())
-        return Card(digest.joinToString("") { "%02x".format(it) }, target, area)
+        return Card(digest.joinToString("") { "%02x".format(it) }, target, area, media)
     }
 
     private fun isCover(
@@ -563,6 +823,12 @@ internal class NoteTrial(
         const val PERCENT = 100
         const val HEADER_DIVISOR = 8
         val PAGE_LABEL = Regex("""\d{1,2}\s*[/／]\s*\d{1,2}""")
+        const val HEADER_PART = 0.14f
+        const val AI_MARGIN = 0.03f
+        const val FILTER_MARGIN = 0.015f
+        const val VIDEO_SCROLLS = 3
+        const val MAX_BODY = 4
+        const val BODY_MS = 2200L
         const val PAGE_POLLS = 7
         const val PAGE_DELAY = 300L
         const val MAX_NODES = 600

@@ -45,6 +45,15 @@ internal fun ActualScreen(
         Text("今日概览", style = Heading)
         Text("$today · 本机记录", color = Ink2, fontSize = 12.sp)
         Summary(model, daily, open)
+        val actions =
+            remember(dao, today) {
+                dao?.realActions(today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
+            }?.collectAsState(initial = emptyList())?.value.orEmpty()
+        TideCard {
+            TideRow("完成阅读", "图文 ${actions.count { it == "完成图文" }} · 视频 ${actions.count { it == "完成视频" }}")
+            TideRow("确认翻页", "${actions.count { it == "图文翻页已确认" }} 次")
+            TideRow("重新识别", "${actions.count { it.startsWith("恢复 ·") }} 次")
+        }
         Metrics(daily)
         Shortcuts(open, model)
         val hours = daily.groupBy { Instant.ofEpochMilli(it.started).atZone(ZoneId.systemDefault()).hour }
@@ -53,7 +62,7 @@ internal fun ActualScreen(
             Bars((0..23).map { hours[it].orEmpty().measured().seconds })
         }
     }
-    TideBanner("按任务开始时间归档。计时从识别到推荐页开始，滑动按系统完成手势计数。仅统计本机任务。", Tone.OK)
+    TideBanner("按任务开始时间归档。滑动次数仅统计列表上滑，完成数从本版开始记录。仅统计本机任务。", Tone.OK)
     if (weekly) {
         rows.filter { it inWindow today }.take(20).forEach { row ->
             TideCard {

@@ -8,6 +8,10 @@ internal object PhonePolicy {
     private const val MINUTE = 60
     private const val SCALE = 100
 
+    private val ai = Regex("""问点点|点点AI|AI参考|参考\s*\d+\s*篇笔记生成|继续追问|AI总结|AI回答""", RegexOption.IGNORE_CASE)
+
+    fun aiCard(label: String): Boolean = ai.containsMatchIn(label)
+
     fun duration(label: String): Int? {
         val result = length.find(label) ?: return null
         val minutes = result.groupValues[1].toIntOrNull() ?: 0
@@ -33,7 +37,7 @@ internal object PhonePolicy {
         labels: Set<String>,
         cap: Int,
     ): Int {
-        if (labels.any { it in setOf("没有更多了", "没有更多评论了", "暂无评论", "已到底") }) return 0
+        if (labels.any { it in setOf("到底了", "抢首评", "没有更多评论", "没有更多了", "没有更多评论了", "暂无评论", "已到底") }) return 0
         val n = labels.firstNotNullOfOrNull { count.find(it)?.groupValues?.get(1)?.toIntOrNull() }
         return when {
             n == null -> cap

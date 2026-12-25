@@ -25,7 +25,7 @@ internal fun LogScreen(model: DemoModel = DemoModel()) {
     val records by model.logs.collectAsState(initial = emptyList())
     val clock = remember { DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault()) }
     var state by remember { mutableStateOf(LogUiState()) }
-    val filters = listOf("全部", "动作", "异常", "恢复")
+    val filters = listOf("全部", "滑动", "图文", "异常", "恢复")
     val rows =
         records.filter { state.filter == 0 || filters[state.filter] == it.kind }.map {
             listOf(
@@ -80,7 +80,7 @@ private fun ExportLogs(
                 }
             }
         }
-    TideButton("导出 CSV", kind = Kind.GHOST, enabled = rows.isNotEmpty()) { export.launch("TIDE-demo.csv") }
+    TideButton("导出 CSV", kind = Kind.GHOST, enabled = rows.isNotEmpty()) { export.launch("TIDE-log.csv") }
 }
 
 @Preview(showBackground = true)

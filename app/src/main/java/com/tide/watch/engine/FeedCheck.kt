@@ -32,6 +32,16 @@ internal object FeedCheck {
         return PageRecognizer.recognize(clean).screen in setOf(Screen.SEARCH, Screen.UNKNOWN)
     }
 
+    fun returnedSearch(
+        frame: Snapshot,
+        hasList: Boolean,
+        term: String,
+    ): Boolean {
+        val labels = frame.labels
+        if (!hasList || term !in labels || "搜索" !in labels) return false
+        return continuedSearch(frame, term, true)
+    }
+
     fun continuedSearch(
         frame: Snapshot,
         term: String,

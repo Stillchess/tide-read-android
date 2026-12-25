@@ -45,6 +45,13 @@ internal class Strategy(private val config: WatchConfig, private val random: Ran
     val fullVideo = config.fullVideo
     val allImages = config.allImages
 
+    fun preferredMedia(): DetailKind =
+        when (mode) {
+            1 -> DetailKind.VIDEO
+            2 -> DetailKind.IMAGE
+            else -> if (random.nextInt(100) < videoShare) DetailKind.VIDEO else DetailKind.IMAGE
+        }
+
     fun videoSeconds(): Int {
         val min = maxOf(config.videoStayMinSec, config.videoMinWatchSec)
         return random.nextInt(min, config.videoStayMaxSec + 1)

@@ -15,6 +15,6 @@ internal class OverviewTest {
     @Test
     fun phoneRoutes() {
         assertEquals(15, Page.entries.size)
-        assertEquals(listOf("首页", "日志", "告警", "我的"), Page.entries.map { it.tab }.filter { it.isNotEmpty() })
+        assertEquals(listOf("首页", "策略", "日志", "设置"), Page.entries.map { it.tab }.filter { it.isNotEmpty() })
     }
 }

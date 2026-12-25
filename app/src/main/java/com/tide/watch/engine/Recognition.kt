@@ -34,7 +34,11 @@ internal object PageRecognizer {
     private const val TEXT_SCORE = 0.85
     private val blockers =
         linkedMapOf(
-            Screen.VERIFY to setOf("验证码", "安全验证", "请完成验证", "登录已失效", "登录后继续", "滑块验证"),
+            Screen.VERIFY to
+                setOf(
+                    "验证码", "安全验证", "请完成验证", "登录已失效", "登录后继续", "滑块验证",
+                    "滑动验证", "拼图验证", "手机号登录", "一键登录", "登录解锁",
+                ),
             Screen.SYSTEM to setOf("允许访问", "权限请求"),
             Screen.NETWORK to setOf("网络异常", "加载超时", "网络连接失败"),
             Screen.TEEN to setOf("青少年模式提示"),

@@ -52,8 +52,8 @@ internal fun PaceScreen(
         TideRow("图文翻页", if (images) "翻到末页 · 每张 2 – 6 秒" else "1 – 4 张 · 每张 2 – 6 秒")
         ToggleRow("图文翻到最后一张", images) { images = it }
         ToggleRow("视频播放到结尾", video) { video = it }
-        Text("开启后，无法确认末页或视频结尾时会停止任务。", style = MaterialTheme.typography.bodySmall)
-        ToggleRow("视频自动连播时暂停等待", auto) { auto = it }
+        Text("任务页可覆盖这里的默认策略。进度不可读时按节奏停留。", style = MaterialTheme.typography.bodySmall)
+        TideRow("无法确认播放进度", "不计入完成")
     }
     TideCard {
         Text("每日上限", fontWeight = FontWeight.Bold)

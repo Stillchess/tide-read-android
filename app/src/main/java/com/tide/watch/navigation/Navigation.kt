@@ -23,11 +23,11 @@ internal enum class Page(val title: String, val tab: String = "", val icon: Int 
     SEARCH("关键词浏览"),
     ERRORS("异常处理"),
     WORDS("关键词库"),
+    CHECK("任务设置", "策略", R.drawable.alerts),
     LOG("审计日志", "日志", R.drawable.logs),
-    ALERT("告警中心", "告警", R.drawable.alerts),
+    ALERT("告警中心"),
     DEVICE("账号与设备"),
-    CHECK("任务设置"),
-    SETTINGS("设置", "我的", R.drawable.me),
+    SETTINGS("设置", "设置", R.drawable.me),
     STATS("数据与效果"),
 }
 

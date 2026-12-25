@@ -11,6 +11,7 @@ import com.tide.watch.engine.CheckPolicy
 import com.tide.watch.engine.FeedCheck
 import com.tide.watch.engine.PageRecognizer
 import com.tide.watch.engine.Reason
+import com.tide.watch.engine.SearchReturnProbe
 import com.tide.watch.engine.Snapshot
 
 internal data class Reading(
@@ -22,10 +23,12 @@ internal data class Reading(
 )
 
 internal class FeedReader(private val service: AccessibilityService) {
+    private var pendingReturn: SearchReturnProbe? = null
     private var continuedWindow = -1
     var searchTerm = ""
         set(value) {
             field = value
+            pendingReturn = null
             continuedWindow = -1
         }
 
@@ -33,7 +36,12 @@ internal class FeedReader(private val service: AccessibilityService) {
         if (searchTerm.isNotBlank()) continuedWindow = windowId
     }
 
+    fun awaitSearchReturn(window: Int) {
+        if (searchTerm.isNotBlank()) pendingReturn = SearchReturnProbe(window)
+    }
+
     fun beforeOpeningNote() {
+        pendingReturn = null
         continuedWindow = -1
     }
 
@@ -50,12 +58,15 @@ internal class FeedReader(private val service: AccessibilityService) {
             }
         val type = top?.type ?: -1
         Log.i("TideCheck", "windowCount=${windows.size} topType=$type locked=$locked blocking=$blocking")
-        return when {
-            locked -> Reading(Reason.LOCKED)
-            blocking -> Reading(Reason.SYSTEM)
-            top == null -> Reading(Reason.NO_ROOT)
-            else -> inspect(top, starting)
-        }
+        val reading =
+            when {
+                locked -> Reading(Reason.LOCKED)
+                blocking -> Reading(Reason.SYSTEM)
+                top == null -> Reading(Reason.NO_ROOT)
+                else -> inspect(top, starting)
+            }
+        if (reading.frame == null) pendingReturn?.observe(-1, false)
+        return reading
     }
 
     private fun inspect(
@@ -105,6 +116,14 @@ internal class FeedReader(private val service: AccessibilityService) {
         val hit = FeedCheck.explain(labels, selected)
         Log.i("TideCheck", "nodeCount=$count raw=$raw screen=$screen list=$hasList $hit")
         val result = CheckPolicy.reason(screen, screen == com.tide.watch.engine.Screen.FEED && "推荐页" in snapshot.labels)
+        val eligible =
+            pendingReturn != null && !input && !bounds.isEmpty && queue.isEmpty() &&
+                !CheckPolicy.terminal(result) && FeedCheck.returnedSearch(snapshot, hasList, searchTerm)
+        if (pendingReturn?.observe(window.id, eligible) == true) {
+            continuedWindow = window.id
+            pendingReturn = null
+            Log.i("TideCheck", "returnConfirmed=true")
+        }
         val sameList = hasList && continuedWindow == window.id && continuedWindow >= 0
         val resumed = FeedCheck.continuedSearch(snapshot, searchTerm, sameList)
         val reason =
@@ -122,7 +141,11 @@ internal class FeedReader(private val service: AccessibilityService) {
         if (searchTerm.isNotBlank()) {
             val query = searchTerm in labels
             val tabs = "综合" in labels
-            Log.i("TideCheck", "query=$query tabs=$tabs sameList=$sameList resumed=$resumed decision=$reason")
+            Log.i(
+                "TideCheck",
+                "query=$query tabs=$tabs sameList=$sameList resumed=$resumed decision=$reason" +
+                    " window=${window.id} eligible=$eligible",
+            )
         }
         return Reading(reason, snapshot, bounds, window.id, root)
     }

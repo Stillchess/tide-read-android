@@ -9,6 +9,8 @@ internal class FloatingControls(
     service: AccessibilityService,
     pause: () -> Unit,
     stop: () -> Unit,
+    outside: (Long) -> Unit,
+    home: () -> Unit,
 ) {
     private val manager = service.getSystemService(WindowManager::class.java)
     private val view = TidePanel(service)
@@ -17,7 +19,8 @@ internal class FloatingControls(
             0,
             0,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT,
         ).apply {
             title = "潮汐运行控制"
@@ -26,22 +29,24 @@ internal class FloatingControls(
     private val remove = Runnable { close() }
     private val metrics get() = view.resources.displayMetrics
     private val side get() = view.dp(56)
-    private var y = metrics.heightPixels / 3
+    private var y = metrics.heightPixels / 2
     private var right = true
 
     init {
+        view.outside = outside
         view.onAction = { index ->
             when (index) {
                 0 -> pause()
                 1 -> resize(!view.ball)
                 2 -> stop()
+                3 -> home()
             }
         }
         view.drag = { x, pos, release ->
             y = (pos - side / 2).coerceIn(0, (metrics.heightPixels - side * 3).coerceAtLeast(0))
             right = x > metrics.widthPixels / 2
             params.y = y
-            val edge = (metrics.widthPixels - side - view.dp(56)).coerceAtLeast(0)
+            val edge = (metrics.widthPixels - side).coerceAtLeast(0)
             params.x =
                 if (release) {
                     if (right) edge else 0
@@ -61,7 +66,7 @@ internal class FloatingControls(
             if (!ball) {
                 view.dp(10)
             } else if (right) {
-                metrics.widthPixels - side - view.dp(56)
+                (metrics.widthPixels - side).coerceAtLeast(0)
             } else {
                 0
             }
@@ -70,10 +75,29 @@ internal class FloatingControls(
         view.invalidate()
     }
 
+    val touching get() = view.touching && view.isAttachedToWindow
+
+    fun expand() {
+        if (view.ball) resize(false)
+    }
+
+    fun safeStart(
+        left: Float,
+        right: Float,
+        row: Float,
+    ): Float? {
+        if (!view.isAttachedToWindow) return right
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        val margin = view.dp(12)
+        if (row < location[1] - margin || row > location[1] + view.height + margin) return right
+        return SwipeStart.choose(left, right, location[0] - margin, location[0] + view.width + margin)
+    }
+
     fun show(): Boolean {
         view.removeCallbacks(remove)
         return runCatching {
-            resize(false)
+            resize(true)
             if (view.parent == null) manager.addView(view, params)
         }.isSuccess
     }

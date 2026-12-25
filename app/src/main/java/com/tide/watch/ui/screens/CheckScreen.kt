@@ -32,16 +32,22 @@ internal fun CheckScreen(
     val target = context.packageManager.getLaunchIntentForPackage(PageRecognizer.TARGET)
     val terms = model.library.words.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     val prefs = context.getSharedPreferences("task_preferences", 0)
-    var source by rememberSaveable { mutableIntStateOf(if (search) 1 else 0) }
+    var source by rememberSaveable { mutableIntStateOf(if (search) 1 else prefs.getInt("source", 0)) }
     var index by rememberSaveable { mutableIntStateOf(0) }
     var photos by rememberSaveable { mutableIntStateOf(prefs.getInt("photos", if (model.pace.allImages) 2 else 0)) }
     var movies by rememberSaveable { mutableIntStateOf(prefs.getInt("movies", if (model.pace.fullVideo) 2 else 0)) }
-    var depth by rememberSaveable { mutableIntStateOf(prefs.getInt("depth", 0)) }
+    val oldDepth = listOf(0, 2, 4, 8).getOrElse(prefs.getInt("depth", 0)) { 0 }
+    var depth by rememberSaveable { mutableIntStateOf(prefs.getInt("segments", oldDepth)) }
+    var share by rememberSaveable { mutableIntStateOf(prefs.getInt("share", 60)) }
     var mode by rememberSaveable { mutableIntStateOf(prefs.getInt("mode", 0)) }
     var cap by rememberSaveable { mutableIntStateOf(prefs.getInt("cap", 180)) }
     var imageRatio by rememberSaveable { mutableIntStateOf(prefs.getInt("imageRatio", 50)) }
     var videoRatio by rememberSaveable { mutableIntStateOf(prefs.getInt("videoRatio", 80)) }
     var dwell by rememberSaveable { mutableIntStateOf(prefs.getInt("dwell", 35)) }
+    var rotate by rememberSaveable { mutableStateOf(prefs.getBoolean("rotate", false)) }
+    var every by rememberSaveable { mutableIntStateOf(prefs.getInt("every", 5)) }
+    var automatic by rememberSaveable { mutableStateOf(prefs.getBoolean("automatic", false)) }
+    var idle by rememberSaveable { mutableIntStateOf(prefs.getInt("idle", 25)) }
     var error by remember { mutableStateOf("") }
     val term = if (source == 0) "" else terms.getOrNull(index) ?: terms.firstOrNull().orEmpty()
     val ready = status.connected && target != null && (source == 0 || term.isNotBlank())
@@ -87,6 +93,14 @@ internal fun CheckScreen(
         TideSegmented(listOf("首页推荐", "关键词搜索"), source) { source = it }
         if (source == 1) {
             TrackPicker(model, model.content.track) { index = 0 }
+            if (terms.size > 1) {
+                ToggleRow("自动轮换搜索词", rotate) { rotate = it }
+                if (rotate) {
+                    TideRow("切换间隔", "每 $every 篇")
+                    androidx.compose.material3.Slider(every.toFloat(), { every = it.toInt() }, valueRange = 1f..20f)
+                    Text("连续三次找不到新笔记时也会切换。", color = Ink2, fontSize = 12.sp)
+                }
+            }
             TideRow("本次搜索", term.ifEmpty { "词库为空" })
             if (terms.size > 1) {
                 TideButton("换个关键词", kind = Kind.GHOST) { index = (index + 1) % terms.size }
@@ -97,12 +111,16 @@ internal fun CheckScreen(
         Text("浏览模式", fontWeight = FontWeight.Bold)
         TideSegmented(listOf("混合浏览", "只看视频", "只看图文"), mode) { mode = it }
         Text("观看方式", fontWeight = FontWeight.Bold)
+        if (mode == 0) {
+            TideRow("封面选取偏好", "视频 $share% · 图文 ${100 - share}%")
+            androidx.compose.material3.Slider(share.toFloat(), { share = it.toInt() }, valueRange = 0f..100f)
+        }
         TideRow("图文", "每张 2–6 秒")
         TideSegmented(listOf("随机", "按比例", "全部"), photos) { photos = it }
         TideRow("视频", "最长 $cap 秒")
         TideSegmented(listOf("按节奏", "按比例", "播完"), movies) { movies = it }
-        TideRow("图文评论", "最多上滑")
-        TideSegmented(listOf("关闭", "2 次", "4 次", "8 次"), depth) { depth = it }
+        TideRow("评论阅读", if (depth == 0) "关闭" else "图文最多 $depth 段 · 视频最多 ${minOf(depth, 3)} 段")
+        androidx.compose.material3.Slider(depth.toFloat(), { depth = it.toInt() }, valueRange = 0f..8f, steps = 7)
     }
     TideCard {
         TideRow("视频时长上限", "$cap 秒")
@@ -119,17 +137,33 @@ internal fun CheckScreen(
             TideRow("每段评论停留", "${dwell / 10f} 秒")
             androidx.compose.material3.Slider(dwell.toFloat(), { dwell = it.toInt() }, valueRange = 10f..100f)
         }
-        Text("视频进度不可读时按节奏停留，返回列表后继续。", color = Ink2, fontSize = 12.sp)
+        Text("进度不可读时按节奏停留。评论入口不明确时跳过。", color = Ink2, fontSize = 12.sp)
+    }
+    TideCard {
+        Text("人工接管", fontWeight = FontWeight.Bold)
+        ToggleRow("停止触摸后自动继续", automatic) { automatic = it }
+        if (automatic) {
+            TideRow("等待时间", "$idle 秒")
+            androidx.compose.material3.Slider(idle.toFloat(), { idle = it.toInt() }, valueRange = 10f..120f)
+        }
+        Text("手动暂停后，点继续恢复。部分设备无法识别所有触摸。", color = Ink2, fontSize = 12.sp)
     }
     if (error.isNotEmpty()) Text(error, color = Crimson)
     TideButton("开始持续浏览", enabled = ready) {
-        prefs.edit().putInt("mode", mode).putInt("cap", cap).putInt("dwell", dwell)
+        prefs.edit().putInt("source", source).apply()
+        prefs.edit().putInt("share", share).putInt("mode", mode).putInt("cap", cap).putInt("dwell", dwell)
             .putInt("videoRatio", videoRatio).putInt("imageRatio", imageRatio).apply()
-        prefs.edit().putInt("photos", photos).putInt("movies", movies).putInt("depth", depth).apply()
+        prefs.edit().putInt("photos", photos).putInt("movies", movies).putInt("segments", depth).apply()
+        prefs.edit().putBoolean("rotate", rotate).putInt("every", every)
+            .putBoolean("automatic", automatic).putInt("idle", idle).apply()
         val config =
             model.snapshot().copy(
                 searchTerm = term,
+                rotationTerms = if (rotate && source == 1) terms else emptyList(),
+                rotateEvery = every,
+                resumeSeconds = if (automatic) idle else 0,
                 mode = mode,
+                videoShare = share,
                 videoCap = cap,
                 commentMs = dwell * 100L,
                 continuous = true,
@@ -137,7 +171,7 @@ internal fun CheckScreen(
                 fullVideo = movies != 0,
                 imagePercent = if (photos == 1) imageRatio else 0,
                 videoPercent = if (movies == 1) videoRatio else 0,
-                commentDepth = listOf(0, 2, 4, 8)[depth],
+                commentDepth = depth,
             )
         runCatching {
             val intent =

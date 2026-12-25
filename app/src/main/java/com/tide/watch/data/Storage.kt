@@ -147,6 +147,11 @@ internal interface TideDao {
     @Query("SELECT EXISTS(SELECT 1 FROM SeenNoteEntity WHERE noteId=:key)")
     suspend fun wasSeen(key: String): Boolean
 
+    @Query(
+        "SELECT action FROM AuditLogEntity WHERE time >= :since AND taskId IN (SELECT id FROM TaskEntity WHERE demo=0)",
+    )
+    fun realActions(since: Long): Flow<List<String>>
+
     @Query("SELECT * FROM AuditLogEntity ORDER BY id DESC LIMIT 500")
     fun logs(): Flow<List<AuditLogEntity>>
 

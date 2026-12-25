@@ -22,36 +22,34 @@ internal fun SettingsScreen(
     open: (Page) -> Unit = {},
 ) {
     val settings = model.settings
+    val status by com.tide.watch.service.WatchService.status.collectAsState()
     TideCard {
         Text("安全", fontWeight = FontWeight.Bold)
-        ToggleRow("超限自动停止", settings.limit) { model.settings = settings.copy(limit = it) }
+        TideRow("使用上限保护", "已开启")
         ToggleRow("夜间静默 23:00–07:00", settings.quiet) { model.settings = settings.copy(quiet = it) }
-        ToggleRow("远程熔断", settings.remote) { model.settings = settings.copy(remote = it) }
+        TideRow("权限与设备", "查看") { open(Page.DEVICE) }
     }
     TideCard {
         Text("数据", fontWeight = FontWeight.Bold)
         TideRow("日志保留", "30 天") { open(Page.LOG) }
-        ToggleRow("异常截图留证（脱敏）", model.errors.screenshot) { model.errors = model.errors.copy(screenshot = it) }
+        TideRow("自动截图", "未启用")
         TideRow("仅本机存储", "已开启")
     }
     TideButton(
-        if (model.run == RunUiState.ENDED) "已停止所有任务" else "紧急停止所有任务",
+        if (status.running) "立即结束任务" else "当前无任务",
         kind = Kind.DANGER,
-        enabled = model.run != RunUiState.ENDED,
+        enabled = status.running,
     ) {
         com.tide.watch.service.WatchService.stopCheck()
-        model.run = RunUiState.ENDED
     }
     TideCard {
         listOf(
             Page.CHECK,
-            Page.DEVICE,
-            Page.OVERLAY,
+            Page.CONTENT,
+            Page.PACE,
             Page.SEARCH,
-            Page.ERRORS,
             Page.STATS,
             Page.WORDS,
-            Page.RUN,
         ).forEach {
                 page ->
             TideRow(page.title, "") { open(page) }
