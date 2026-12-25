@@ -25,9 +25,16 @@ internal data class Reading(
 internal class FeedReader(private val service: AccessibilityService) {
     private var pendingReturn: SearchReturnProbe? = null
     private var continuedWindow = -1
+    private var source = -1
+
+    fun rememberSource(id: Int) {
+        source = if (searchTerm.isBlank()) -1 else id
+    }
+
     var searchTerm = ""
         set(value) {
             field = value
+            source = -1
             pendingReturn = null
             continuedWindow = -1
         }
@@ -116,6 +123,13 @@ internal class FeedReader(private val service: AccessibilityService) {
         val hit = FeedCheck.explain(labels, selected)
         Log.i("TideCheck", "nodeCount=$count raw=$raw screen=$screen list=$hasList $hit")
         val result = CheckPolicy.reason(screen, screen == com.tide.watch.engine.Screen.FEED && "推荐页" in snapshot.labels)
+        val manualReturn = window.id == source && source >= 0 && continuedWindow != source
+        if (manualReturn && pendingReturn == null && hasList && !input && queue.isEmpty() &&
+            FeedCheck.returnedSearch(snapshot, hasList, searchTerm)
+        ) {
+            continuedWindow = source
+            Log.i("TideCheck", "manualReturnConfirmed=$source")
+        }
         val eligible =
             pendingReturn != null && !input && !bounds.isEmpty && queue.isEmpty() &&
                 !CheckPolicy.terminal(result) && FeedCheck.returnedSearch(snapshot, hasList, searchTerm)

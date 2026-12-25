@@ -307,6 +307,10 @@ internal class WatchService : AccessibilityService() {
             if (frame.reason == Reason.UNKNOWN || frame.reason == Reason.WAIT) {
                 togglePause()
             } else {
+                if (frame.reason == Reason.NO_ROOT || frame.reason == Reason.SYSTEM) {
+                    showProgress("等待小红书页面恢复")
+                    return
+                }
                 takeover.clear()
                 showProgress("请确认页面后点继续")
             }
@@ -402,7 +406,7 @@ internal class WatchService : AccessibilityService() {
             while (paused || controls.touching) delay(POLL_MS)
             val recovering = rescan
             rescan = false
-            val first = if (recovering) reader.read(false) else awaitFeed(count == 0 && plan.completed == 0)
+            val first = if (recovering) resumeReading() else awaitFeed(count == 0 && plan.completed == 0)
             if (recovering) {
                 plan.scrolled()
                 record("恢复 · 重新识别当前页")
@@ -533,7 +537,11 @@ internal class WatchService : AccessibilityService() {
                         rescan = true
                         continue
                     }
-                    waitForUser(prompt)
+                    if (result.startsWith("视频达到上限")) {
+                        waitForUser("未确认播完 · 请检查视频上限")
+                    } else {
+                        waitForUser(prompt)
+                    }
                     continue
                 }
                 if (result == "单篇完成 · 已返回" || result == "已跳过并返回") retriedSearch = false
@@ -561,6 +569,19 @@ internal class WatchService : AccessibilityService() {
 
     private suspend fun serviceMayResume(strategy: Strategy): Boolean =
         CheckPolicy.gate(strategy.gate(LocalTime.now(), usage())) == Reason.READY
+
+    private suspend fun resumeReading(): Reading {
+        var current = reader.read(false)
+        repeat(REDIRECT_POLLS) {
+            if (current.reason !in setOf(Reason.UNKNOWN, Reason.WAIT, Reason.NO_ROOT)) return current
+            if (paused || rescan || controls.touching || resumeRoute(current) != ResumeRoute.NONE) return current
+            if (current.id == noteActivityWindow && current.id >= 0) return current
+            delay(POLL_MS)
+            if (paused || rescan) return current
+            current = reader.read(false)
+        }
+        return current
+    }
 
     private suspend fun trialReady(): Boolean {
         while (controls.touching && !paused && !rescan) delay(POLL_MS)
@@ -685,6 +706,7 @@ internal class WatchService : AccessibilityService() {
     internal fun waitForUser(message: String) {
         if (!statusFlow.value.running) return
         trace("waitForUser=$message")
+        if (paused && takeover.active) return
         takeover.clear()
         if (!paused) togglePause()
         rescan = true

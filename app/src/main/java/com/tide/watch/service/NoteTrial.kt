@@ -18,7 +18,13 @@ import com.tide.watch.engine.TrialPolicy
 import kotlinx.coroutines.delay
 import java.security.MessageDigest
 
-private data class Card(val key: String?, val node: AccessibilityNodeInfo?, val area: Rect, val media: DetailKind)
+private data class Card(
+    val key: String?,
+    val node: AccessibilityNodeInfo?,
+    val area: Rect,
+    val media: DetailKind,
+    val duration: Int?,
+)
 
 private data class Detail(
     val kind: DetailKind,
@@ -30,6 +36,7 @@ private data class Detail(
     val windowId: Int,
     val viewport: Rect,
     val explicitAlbum: Boolean,
+    val videoKey: Int? = null,
 )
 
 internal class NoteTrial(
@@ -92,6 +99,7 @@ internal class NoteTrial(
         android.util.Log.i("TideTrial", "allImages=${strategy.allImages} fullVideo=${strategy.fullVideo}")
         canRecover = false
         sourceWindow = window
+        reader.rememberSource(window)
         emptyReason = "未找到可确认的笔记封面"
         val card = choose(window) ?: return emptyReason
         if (!service.withinLimits(strategy) || !ready()) return "已达到限制"
@@ -111,7 +119,7 @@ internal class NoteTrial(
         reader.beforeOpeningNote()
         progress("正在识别笔记")
         val detail = waitForDetail() ?: return "详情未确认"
-        return watchAndReturn(detail, window, card.key)
+        return watchAndReturn(detail, window, card.key, current.duration)
     }
 
     fun isDetail(frame: Reading): Boolean =
@@ -130,6 +138,7 @@ internal class NoteTrial(
         detail: Detail,
         window: Int,
         key: String?,
+        coverDuration: Int? = null,
     ): String {
         val message = if (detail.kind == DetailKind.VIDEO) "视频" else "图文"
         completedType = "完成$message"
@@ -140,7 +149,7 @@ internal class NoteTrial(
                 when {
                     strategy.mode == 1 && detail.kind != DetailKind.VIDEO -> skip("仅视频 · 跳过图文")
                     strategy.mode == 2 && detail.kind != DetailKind.IMAGE -> skip("仅图文 · 跳过视频")
-                    detail.kind == DetailKind.VIDEO -> watchVideo(detail)
+                    detail.kind == DetailKind.VIDEO -> watchVideo(detail, coverDuration)
                     else -> watchImages(detail)
                 }
             } finally {
@@ -357,23 +366,29 @@ internal class NoteTrial(
         return false
     }
 
-    private suspend fun watchVideo(detail: Detail): Boolean {
+    private suspend fun watchVideo(
+        detail: Detail,
+        coverDuration: Int?,
+    ): Boolean {
         val seconds = strategy.videoSeconds()
-        val tracker = PlaybackTracker(seconds)
+        val tracker = PlaybackTracker(strategy.videoCap)
+        val identity = VideoIdentity(detail.videoKey)
         var fraction = detail.fraction
         var time = detail.playback
         var ticks = 0
         var logged = false
         var knownTotal: Int? = null
-        var progressSeen = false
+        val cover = coverDuration
+        val goalPercent = strategy.videoPercent
+        android.util.Log.i("TideTrial", "videoCover=$cover full=${strategy.fullVideo} goal=$goalPercent")
+        val complete = strategy.fullVideo && strategy.videoPercent == 0
         while (true) {
             if (time != null && !logged) {
                 record("视频总长 ${time.total} 秒")
                 logged = true
             }
             knownTotal = time?.total ?: knownTotal
-            progressSeen = progressSeen || time?.elapsed != null || fraction != null
-            val display = time?.display() ?: fraction?.let { "进度 ${(it * PERCENT).toInt()}%" } ?: "计时 $ticks/$seconds 秒"
+            val display = VideoReadout.display(time, fraction, knownTotal, cover, strategy.fullVideo, seconds)
             progress("视频 $display")
 
             if (strategy.fullVideo && strategy.videoPercent > 0) {
@@ -391,15 +406,17 @@ internal class NoteTrial(
                 }
             }
             if (strategy.fullVideo) {
-                val target = VideoTiming.target(knownTotal, seconds, strategy.videoPercent, strategy.videoCap)
-                if (!progressSeen && ticks >= target) return skip("已停留 $ticks 秒 · 进度不可读，未确认播完")
-                val result = if (progressSeen) tracker.result(time, ticks, fraction) else null
-                if (result != null) {
-                    if (result != "已播放到结尾") return skip(result)
+                val result = tracker.result(time, ticks, fraction)
+                if (result == "已播放到结尾") {
                     record(result)
                     return true
                 }
-                if (ticks >= strategy.videoCap) return skip("视频达到时长上限，未确认播完")
+                if (result != null && result.startsWith("视频时长变化")) return unfinished(result)
+                if (ticks >= strategy.videoCap) {
+                    android.util.Log.i("TideTrial", "videoCap=$ticks total=$knownTotal complete=$complete")
+                    if (complete) return unfinished("视频达到上限，未确认播完")
+                    return skip("视频达到时长上限，未确认播完")
+                }
             } else if (ticks >= seconds) {
                 record("视频按时停留 $seconds 秒")
                 return true
@@ -409,8 +426,21 @@ internal class NoteTrial(
             delay(SECOND)
             ticks++
             if (!ready()) return false
-            val next = inspect() ?: return false
+            val next = inspect()
+            if (next == null && complete) {
+                val frame = reader.read(false)
+                if (frame.id != detail.windowId || frame.reason != Reason.UNKNOWN) return false
+                time = null
+                fraction = null
+                continue
+            }
+            if (next == null) return false
             if (next.kind != DetailKind.VIDEO || next.windowId != detail.windowId) return false
+            if (identity.changed(next.videoKey)) {
+                android.util.Log.i("TideTrial", "videoChanged=true returnToList=true ticks=$ticks total=$knownTotal")
+                progress("连播切换 · 返回列表读取下一条")
+                return skip("播放器切换作品 · 上条未确认播完")
+            }
             time = next.playback
             fraction = next.fraction
         }
@@ -559,8 +589,9 @@ internal class NoteTrial(
         val kind = TrialPolicy.kind(snapshot.labels, pager != null || anchored, seek)
         android.util.Log.i("TideTrial", "kind=$kind explicit=${explicit != null} region=${pager != null} back=$back")
         if (kind == DetailKind.UNKNOWN || (!back && pager == null && !seek && explicit == null)) return null
-        val playback = if (kind == DetailKind.VIDEO) readTime(nodes) else null
-        val range = nodes.singleOrNull { it.className.toString().endsWith("SeekBar") }?.rangeInfo
+        val visible = nodes.filter { it.isVisibleToUser }
+        val playback = if (kind == DetailKind.VIDEO) readTime(visible) else null
+        val range = visible.singleOrNull { it.className.toString().endsWith("SeekBar") }?.rangeInfo
         val fraction =
             range?.let {
                 if (it.max > it.min && it.current in it.min..it.max) (it.current - it.min) / (it.max - it.min) else null
@@ -576,7 +607,8 @@ internal class NoteTrial(
         val explicitAlbum =
             explicit != null && !seek && screen in setOf(Screen.UNKNOWN, Screen.IMAGE) &&
                 frame.reason != Reason.READY && "推荐页" !in snapshot.labels
-        return Detail(kind, pager, index, playback, fraction, area, frame.id, Rect(frame.bounds), explicitAlbum)
+        val key = if (kind == DetailKind.VIDEO) VideoIdentity.key(snapshot.labels) else null
+        return Detail(kind, pager, index, playback, fraction, area, frame.id, Rect(frame.bounds), explicitAlbum, key)
     }
 
     private fun albumArea(
@@ -629,7 +661,12 @@ internal class NoteTrial(
             } else {
                 null
             }
-        return PlayerTime.read(labels + listOfNotNull(state?.toString()), controls)
+        val hints = listOfNotNull(state?.toString(), bar?.contentDescription?.toString(), bar?.text?.toString())
+        val direct = VideoIdentity.clock(hints)
+        if (direct != null) return direct
+        val clocks = labels.filter { it.matches(Regex("""/?\d{1,2}:\d{2}""")) }.distinct()
+        val nearby = if (controls.none { ":" in it } && clocks.size == 2) clocks else controls
+        return PlayerTime.read(labels + hints, nearby)
     }
 
     private fun photo(
@@ -677,7 +714,10 @@ internal class NoteTrial(
             val options =
                 cards(window).filter {
                     strategy.mode == 0 || it.media == DetailKind.UNKNOWN || it.media == prefer
-                }.sortedByDescending { it.media == prefer }
+                }.sortedWith(
+                    compareByDescending<Card> { it.media == prefer }
+                        .thenByDescending { prefer == DetailKind.VIDEO && it.duration != null },
+                )
             android.util.Log.i("TideTrial", "candidates=${options.size}")
             for (card in options) {
                 if (card.key == null || !dedupe || !dao.wasSeen(card.key)) return card
@@ -750,6 +790,7 @@ internal class NoteTrial(
         if (reader.searchTerm.isNotBlank() && labels.any { PhonePolicy.aiCard(it) }) return null
         val large = TrialPolicy.coverShape(area.width(), area.height(), bounds.width(), bounds.height())
         val media = ReadingPolicy.media(labels)
+        val duration = VideoReadout.cover(labels)
         val target = nodes.firstOrNull { isCover(it, bounds) }
         val description =
             sequenceOf(node.contentDescription, target?.contentDescription)
@@ -788,11 +829,11 @@ internal class NoteTrial(
                         image.width() >= area.width() / 2 && image.height() >= area.height() / 2
                 }
             if (!cover || !TrialPolicy.candidate(labels, excluded.filter { it.isNotBlank() })) return null
-            return Card(null, target, area, media)
+            return Card(null, target, area, media, duration)
         }
         if (target != null && result != "READY") return null
         val digest = MessageDigest.getInstance("SHA-256").digest(description.toByteArray())
-        return Card(digest.joinToString("") { "%02x".format(it) }, target, area, media)
+        return Card(digest.joinToString("") { "%02x".format(it) }, target, area, media, duration)
     }
 
     private fun isCover(

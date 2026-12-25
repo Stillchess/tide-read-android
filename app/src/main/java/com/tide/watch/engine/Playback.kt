@@ -96,8 +96,12 @@ internal class PlaybackTracker(private val fallback: Int) {
         val now = time?.elapsed
         if (last == null && now == null && (fraction != null || ratio != null)) return trackRange(fraction, ticks)
         val previous = last
-        if (now != null && previous != null && now < previous) return "进度回退，未确认播完"
+        if (now != null && previous != null && now < previous) {
+            if (advanced && previous >= time.total * END && now <= time.total * START) return "已播放到结尾"
+            return "进度回退，未确认播完"
+        }
         if (now != null && now != previous) {
+            if (previous != null && now > previous) advanced = true
             if (previous != null && now == time.total) return "已播放到结尾"
             last = now
             changed = ticks
