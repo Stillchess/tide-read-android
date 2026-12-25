@@ -5,7 +5,6 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
@@ -15,7 +14,7 @@ import com.tide.watch.navigation.Page
 import com.tide.watch.ui.components.*
 import com.tide.watch.ui.theme.*
 
-internal data class HomeUiState(val watched: Int = 134, val limit: Int = 240, val swipes: Int = 312)
+internal data class HomeUiState(val watched: Int = 134, val swipes: Int = 312)
 
 @Composable
 internal fun HomeScreen(
@@ -44,7 +43,7 @@ internal fun HomeScreen(
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         TideCard(Modifier.weight(1f)) { TideStat("异常恢复", "2") }
-        TideCard(Modifier.weight(1f)) { TideStat("今日剩余额度", duration(state.limit - state.watched)) }
+        TideCard(Modifier.weight(1f)) { TideStat("任务时长", "不限时长") }
     }
     Shortcuts(open, model)
     Rhythm { open(Page.STATS) }
@@ -59,7 +58,7 @@ internal fun Shortcuts(
         val items =
             listOf(
                 Triple("赛道与关键词", "${model.content.track} · ${model.library.words.size} 个词", Page.CONTENT),
-                Triple("节奏与上限", "${model.pace.mode}档", Page.PACE),
+                Triple("浏览节奏", "${model.pace.mode}档", Page.PACE),
                 Triple("账号与设备", "这台手机", Page.DEVICE),
             )
         items.forEach { (label, value, page) ->
@@ -124,11 +123,7 @@ private fun SessionCard(
             style = Heading,
             fontSize = 46.sp,
         )
-        Text("今日观看 · 上限 4 小时", color = Ink2, fontSize = 12.sp)
-        Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Line)) {
-            val ratio = state.watched.toFloat() / state.limit
-            Box(Modifier.fillMaxWidth(ratio).fillMaxHeight().background(Crimson, CircleShape))
-        }
+        Text("今日观看 · 不限时长", color = Ink2, fontSize = 12.sp)
         if (ended) {
             TideButton("重新演示", small = true) {
                 model.toggle()

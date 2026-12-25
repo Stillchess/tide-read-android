@@ -119,11 +119,12 @@ internal fun CheckScreen(
         TideSegmented(listOf("随机", "按比例", "全部"), photos) { photos = it }
         TideRow("视频", "最长 $cap 秒")
         TideSegmented(listOf("按节奏", "按比例", "播完"), movies) { movies = it }
-        TideRow("评论阅读", if (depth == 0) "关闭" else "图文最多 $depth 段 · 视频最多 ${minOf(depth, 3)} 段")
+        TideRow("评论阅读", if (depth == 0) "关闭" else "图文最多 $depth 屏 · 视频最多 ${minOf(depth, 3)} 屏")
+        Text("长正文单独阅读，不占评论屏数。评论一屏能看完就不再上滑。", color = Ink2, fontSize = 12.sp)
         androidx.compose.material3.Slider(depth.toFloat(), { depth = it.toInt() }, valueRange = 0f..8f, steps = 7)
     }
     TideCard {
-        TideRow("视频时长上限", "$cap 秒")
+        TideRow("单条视频等待上限", "$cap 秒")
         androidx.compose.material3.Slider(cap.toFloat(), { cap = it.toInt() }, valueRange = 15f..600f)
         if (movies == 1) {
             TideRow("视频观看比例", "$videoRatio%")
@@ -134,10 +135,10 @@ internal fun CheckScreen(
             androidx.compose.material3.Slider(imageRatio.toFloat(), { imageRatio = it.toInt() }, valueRange = 25f..100f)
         }
         if (depth > 0) {
-            TideRow("每段评论停留", "${dwell / 10f} 秒")
+            TideRow("每屏评论停留", "${dwell / 10f} 秒")
             androidx.compose.material3.Slider(dwell.toFloat(), { dwell = it.toInt() }, valueRange = 10f..100f)
         }
-        Text("进度不可读时按节奏停留。评论入口不明确时跳过。", color = Ink2, fontSize = 12.sp)
+        Text("未确认播完时不计入完整观看。评论入口不明确时跳过。", color = Ink2, fontSize = 12.sp)
     }
     TideCard {
         Text("人工接管", fontWeight = FontWeight.Bold)
@@ -188,5 +189,5 @@ internal fun CheckScreen(
             WatchService.begin(config)
         }.onFailure { error = "无法打开小红书，请检查启动权限" }
     }
-    Text("达到使用上限、出现验证或页面无法确认时自动停止。", color = Ink2, fontSize = 12.sp)
+    Text("任务不限时长。遇到验证或无法确认的页面时暂停操作。", color = Ink2, fontSize = 12.sp)
 }

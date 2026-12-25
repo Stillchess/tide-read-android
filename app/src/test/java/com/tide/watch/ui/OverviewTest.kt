@@ -6,9 +6,9 @@ import org.junit.jupiter.api.Test
 
 internal class OverviewTest {
     @Test
-    fun dailyBudget() {
+    fun watchDuration() {
         assertEquals("2h14m", duration(134))
-        assertEquals("1h46m", duration(240 - 134))
+        assertEquals("5h30m", duration(330))
         assertEquals("0h0m", duration(0))
     }
 

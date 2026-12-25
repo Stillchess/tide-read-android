@@ -42,7 +42,6 @@ internal object ConfigCodec : Serializer<WatchConfig> {
                 skipAd = optBoolean("skip", true),
                 skipShopCard = optBoolean("skip", true),
                 dedupe = optBoolean("dedupe", true),
-                stopOnLimit = optBoolean("limit", true),
                 remoteKill = optBoolean("remote", false),
                 undo = optBoolean("undo", true),
                 screenshotOnError = optBoolean("screenshot", false),
@@ -66,7 +65,6 @@ internal object ConfigCodec : Serializer<WatchConfig> {
                 .put("quiet", t.quiet)
                 .put("skip", t.skipLive)
                 .put("dedupe", t.dedupe)
-                .put("limit", t.stopOnLimit)
                 .put("remote", t.remoteKill)
                 .put("undo", t.undo)
                 .put("screenshot", t.screenshotOnError)

@@ -77,6 +77,10 @@ internal class FloatingControls(
 
     val touching get() = view.touching && view.isAttachedToWindow
 
+    fun collapse() {
+        if (!view.ball) resize(true)
+    }
+
     fun expand() {
         if (view.ball) resize(false)
     }

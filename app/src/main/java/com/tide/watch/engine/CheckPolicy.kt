@@ -12,9 +12,7 @@ internal enum class Reason(val message: String) {
     INPUT("请退出输入页面"),
     NO_ROOT("未读取到目标窗口"),
     TOO_LARGE("页面控件过多"),
-    LIMIT("已达到运行上限"),
     QUIET("夜间静默"),
-    REST("已到休息时间"),
     CHANGED("执行前页面已变化"),
     REJECTED("系统拒绝手势"),
     CANCELLED("手势被取消"),
@@ -43,8 +41,6 @@ internal object CheckPolicy {
     fun gate(value: Gate) =
         when (value) {
             Gate.OPEN -> Reason.READY
-            Gate.LIMIT -> Reason.LIMIT
-            Gate.REST -> Reason.REST
             Gate.QUIET -> Reason.QUIET
         }
 

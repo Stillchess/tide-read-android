@@ -39,11 +39,10 @@ internal class WatchEngine(
 
     suspend fun step(
         frame: Snapshot,
-        usage: Usage,
         now: LocalTime,
     ): Decision {
         val screen = PageRecognizer.recognize(frame).screen
-        val decision = decide(screen, frame, strategy.gate(now, usage))
+        val decision = decide(screen, frame, strategy.gate(now))
         if (decision.action !in passive && state.value == Phase.RUNNING && !executor.execute(decision)) {
             machine.move(Phase.FAULT)
             audit(state.value, screen, Operation.STOP)
@@ -59,10 +58,6 @@ internal class WatchEngine(
         gate: Gate,
     ): Decision {
         if (state.value !in enabled) return Decision(Operation.WAIT)
-        if (gate == Gate.LIMIT) {
-            machine.move(Phase.FAULT)
-            return Decision(Operation.STOP)
-        }
         if (gate != Gate.OPEN) return hold(Phase.PAUSED)
         if (screen in blocked) return hold(Phase.WAITING_HUMAN)
         if (screen == Screen.NETWORK) return retry()

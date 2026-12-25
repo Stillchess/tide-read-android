@@ -16,7 +16,6 @@ internal data class PanelState(
     val message: String = "等待任务",
     val seconds: Long = 0,
     val used: Long = 0,
-    val limit: Long = 0,
     val paused: Boolean = false,
     val done: Boolean = false,
 )
@@ -109,7 +108,6 @@ internal class TidePanel(context: Context) : View(context) {
             when {
                 state.done -> "已停止"
                 state.paused -> "已暂停"
-                state.limit == 0L -> "待启动"
                 else -> "运行中"
             }
         color(0x301EAD85)
@@ -118,14 +116,8 @@ internal class TidePanel(context: Context) : View(context) {
         c.label("潮汐 · 浏览", w - 16, 33f, 12f, muted, Paint.Align.RIGHT)
         c.label("当前", 16f, 67f, 13f, muted)
         c.label(state.message, 57f, 67f, 13f, mint)
-        val quota = if (state.limit == 0L) "等待任务" else "${elapsed(state.used)} / ${state.limit / 3600}h"
-        c.label("今日额度", 16f, 88f, 11f, muted)
-        c.label(quota, w - 16, 88f, 11f, muted, Paint.Align.RIGHT)
-        color(0x26FFFFFF)
-        c.drawRoundRect(16f, 97f, w - 16, 102f, 3f, 3f, pen)
-        val ratio = (state.used.toFloat() / state.limit.coerceAtLeast(1)).coerceIn(0f, 1f)
-        color(red)
-        c.drawRoundRect(16f, 97f, 16f + (w - 32) * ratio, 102f, 3f, 3f, pen)
+        c.label("今日浏览", 16f, 90f, 11f, muted)
+        c.label("${elapsed(state.used)} · 不限时长", w - 16, 90f, 11f, muted, Paint.Align.RIGHT)
         buttons(c, w)
     }
 
@@ -133,6 +125,12 @@ internal class TidePanel(context: Context) : View(context) {
         c: Canvas,
         w: Float,
     ) {
+        if (state.done) {
+            color(white)
+            c.drawRoundRect(16f, 117f, w - 16f, 161f, 12f, 12f, pen)
+            c.label("回应用", w / 2, 144f, 14f, navy, Paint.Align.CENTER)
+            return
+        }
         val span = (w - 56) / 4
         val labels = listOf(if (state.paused) "继续" else "暂停", "收起", "急停", "回应用")
         labels.forEachIndexed { i, value ->
@@ -145,6 +143,10 @@ internal class TidePanel(context: Context) : View(context) {
     }
 
     private fun hit(event: MotionEvent): Int {
+        if (state.done) {
+            val inside = event.x / density in 16f..(width / density - 16f) && event.y / density in 117f..161f
+            return if (inside) HOME else -1
+        }
         if (ball) return 1
         val x = event.x / density - 16
         val span = (width / density - 56) / 4
@@ -184,7 +186,13 @@ internal class TidePanel(context: Context) : View(context) {
 
     override fun performClick(): Boolean {
         super.performClick()
-        if (action >= 0 && !state.done) onAction(action)
+        val selected = action
+        action = -1
+        if (selected >= 0 && (!state.done || selected == HOME)) onAction(selected)
         return true
+    }
+
+    private companion object {
+        const val HOME = 3
     }
 }

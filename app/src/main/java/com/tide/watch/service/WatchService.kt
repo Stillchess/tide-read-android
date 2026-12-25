@@ -18,7 +18,6 @@ import com.tide.watch.engine.PageRecognizer
 import com.tide.watch.engine.Reason
 import com.tide.watch.engine.Screen
 import com.tide.watch.engine.Strategy
-import com.tide.watch.engine.Usage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,7 +48,6 @@ internal class WatchService : AccessibilityService() {
     private val dao by lazy { (application as TideApp).storage.repository.dao }
     private val controls by lazy { FloatingControls(this, ::togglePause, ::stopActive, ::outsideTouch, ::returnHome) }
     private var beforeToday = 0L
-    private var limitSeconds = 0L
     private var ticker: Job? = null
 
     private fun render(
@@ -57,7 +55,7 @@ internal class WatchService : AccessibilityService() {
         done: Boolean = false,
     ) {
         val seconds = actual(message).watchSeconds
-        val state = PanelState(message, seconds, beforeToday + seconds, limitSeconds, paused, done)
+        val state = PanelState(message, seconds, beforeToday + seconds, paused, done)
         panelFlow.value = state
         controls.update(state)
     }
@@ -97,11 +95,43 @@ internal class WatchService : AccessibilityService() {
         Log.i("TideCheck", "task=$session attempt=${count + 1} $fields")
     }
 
+    private var homeRequest: Job? = null
+
     private fun returnHome() {
-        waitForUser("已暂停 · 返回应用")
-        val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return
-        runCatching { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            .onFailure { showProgress("请手动回到应用") }
+        if (homeRequest?.isActive == true) return
+        val running = statusFlow.value.running
+        trace("returnHome running=$running paused=$paused")
+        if (running) {
+            takeover.clear()
+            waitForUser("已暂停 · 返回应用")
+        }
+        val intent =
+            Intent(this, com.tide.watch.MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+        homeRequest =
+            scope.launch {
+                delay(TIMEOUT)
+                trace("returnHomeTimeout=true")
+                homeFallback()
+            }
+        runCatching { startActivity(intent) }.onFailure {
+            homeRequest?.cancel()
+            trace("returnHomeFailed=${it.javaClass.simpleName}")
+            homeFallback()
+        }
+    }
+
+    private fun homeFallback() {
+        android.widget.Toast.makeText(this, "请从桌面打开潮汐", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun confirmHome() {
+        if (homeRequest?.isActive != true) return
+        homeRequest?.cancel()
+        trace("returnHomeConfirmed=true")
+        if (statusFlow.value.running) controls.collapse() else controls.close()
     }
 
     private fun stopActive() {
@@ -150,19 +180,9 @@ internal class WatchService : AccessibilityService() {
         )
     }
 
-    private suspend fun usage(): Usage {
+    private suspend fun previousWatchSeconds(): Long {
         val midnight = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val lastHour = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(1)
-        val previous = dao.recent(minOf(midnight, lastHour)).filter { it.id != session }
-        val today = previous.filter { it.started >= midnight }.measured()
-        val hourly = previous.filter { it.started >= lastHour }.measured()
-        val current = actual("运行中")
-        return Usage(
-            today.seconds + current.watchSeconds,
-            hourly.seconds + current.watchSeconds,
-            today.swipes + count,
-            current.watchSeconds,
-        )
+        return dao.recent(midnight).filter { it.id != session }.measured().seconds
     }
 
     override fun onServiceConnected() {
@@ -226,6 +246,7 @@ internal class WatchService : AccessibilityService() {
 
     private fun start(config: WatchConfig) {
         if (job?.isActive == true) return
+        homeRequest?.cancel()
         rescan = false
         takeover = Takeover(config.resumeSeconds)
         takeover.start(SystemClock.uptimeMillis())
@@ -236,7 +257,6 @@ internal class WatchService : AccessibilityService() {
         beforeToday = 0L
         activeSince = 0L
         measuredMs = 0L
-        limitSeconds = TimeUnit.MINUTES.toSeconds(config.dailyWatchLimitMin.toLong())
         render("等待内容列表")
         val shown = controls.show()
         Log.i("TideCheck", "overlayAttached=$shown")
@@ -269,7 +289,7 @@ internal class WatchService : AccessibilityService() {
     }
 
     private suspend fun performCheck(config: WatchConfig) {
-        beforeToday = usage().dailySeconds
+        beforeToday = previousWatchSeconds()
         ticker =
             scope.launch {
                 while (statusFlow.value.running) {
@@ -439,7 +459,7 @@ internal class WatchService : AccessibilityService() {
                 else -> Unit
             }
             val resumeNote = page == Recovery.DETAIL
-            val gate = CheckPolicy.gate(strategy.gate(LocalTime.now(), usage()))
+            val gate = CheckPolicy.gate(strategy.gate(LocalTime.now()))
             if (gate == Reason.QUIET) {
                 rescan = true
                 stopStay()
@@ -497,7 +517,7 @@ internal class WatchService : AccessibilityService() {
                         finish(current.reason.message)
                         return
                     }
-                    val reason = CheckPolicy.gate(strategy.gate(LocalTime.now(), usage()))
+                    val reason = CheckPolicy.gate(strategy.gate(LocalTime.now()))
                     if (paused || rescan) continue
                     if (reason == Reason.QUIET) {
                         rescan = true
@@ -546,7 +566,7 @@ internal class WatchService : AccessibilityService() {
                 }
                 if (result == "单篇完成 · 已返回" || result == "已跳过并返回") retriedSearch = false
                 val next = cycle.next(result)
-                if (next != null && withinLimits(strategy) && trialReady() &&
+                if (next != null && serviceMayResume(strategy) && trialReady() &&
                     reader.read(false).reason == Reason.READY
                 ) {
                     if (!openSearch(next)) {
@@ -567,8 +587,8 @@ internal class WatchService : AccessibilityService() {
         }
     }
 
-    private suspend fun serviceMayResume(strategy: Strategy): Boolean =
-        CheckPolicy.gate(strategy.gate(LocalTime.now(), usage())) == Reason.READY
+    internal fun serviceMayResume(strategy: Strategy): Boolean =
+        CheckPolicy.gate(strategy.gate(LocalTime.now())) == Reason.READY
 
     private suspend fun resumeReading(): Reading {
         var current = reader.read(false)
@@ -595,11 +615,6 @@ internal class WatchService : AccessibilityService() {
     internal fun stopStay() {
         if (activeSince != 0L) measuredMs += SystemClock.elapsedRealtime() - activeSince
         activeSince = 0L
-    }
-
-    internal suspend fun withinLimits(strategy: Strategy): Boolean {
-        val gate = strategy.gate(LocalTime.now(), usage())
-        return CheckPolicy.gate(gate) == Reason.READY
     }
 
     private suspend fun record(message: String) {
@@ -786,6 +801,10 @@ internal class WatchService : AccessibilityService() {
         val status = statusFlow.asStateFlow()
         private val panelFlow = MutableStateFlow(PanelState())
         val panel = panelFlow.asStateFlow()
+
+        fun homeVisible() {
+            instance?.confirmHome()
+        }
 
         fun begin(config: WatchConfig) {
             instance?.start(config)

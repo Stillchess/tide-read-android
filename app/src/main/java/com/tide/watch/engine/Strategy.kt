@@ -2,17 +2,9 @@ package com.tide.watch.engine
 
 import com.tide.watch.domain.WatchConfig
 import java.time.LocalTime
-import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
-internal data class Usage(
-    val dailySeconds: Long = 0,
-    val hourlySeconds: Long = 0,
-    val swipes: Int = 0,
-    val continuousSeconds: Long = 0,
-)
-
-internal enum class Gate { OPEN, LIMIT, REST, QUIET }
+internal enum class Gate { OPEN, QUIET }
 
 internal enum class Source { SEARCH, TOPIC, AUTHOR, FEED }
 
@@ -20,19 +12,9 @@ internal class Strategy(private val config: WatchConfig, private val random: Ran
     private val start = LocalTime.parse(config.quietStart)
     private val end = LocalTime.parse(config.quietEnd)
 
-    fun gate(
-        now: LocalTime,
-        usage: Usage,
-    ): Gate {
+    fun gate(now: LocalTime): Gate {
         val quiet = if (start > end) now >= start || now < end else now >= start && now < end
-        return when {
-            usage.swipes >= config.dailySwipeLimit -> Gate.LIMIT
-            usage.dailySeconds >= seconds(config.dailyWatchLimitMin) -> Gate.LIMIT
-            usage.hourlySeconds >= seconds(config.hourlyLimitMin) -> Gate.LIMIT
-            config.quiet && quiet -> Gate.QUIET
-            usage.continuousSeconds >= seconds(config.restEveryMin) -> Gate.REST
-            else -> Gate.OPEN
-        }
+        return if (config.quiet && quiet) Gate.QUIET else Gate.OPEN
     }
 
     val videoCap = config.videoCap
@@ -75,8 +57,6 @@ internal class Strategy(private val config: WatchConfig, private val random: Ran
             ticket < 0
         }
     }
-
-    private fun seconds(minutes: Int) = TimeUnit.MINUTES.toSeconds(minutes.toLong())
 }
 
 internal class KeywordRotation {

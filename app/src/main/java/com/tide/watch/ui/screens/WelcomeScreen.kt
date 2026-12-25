@@ -28,7 +28,7 @@ internal fun WelcomeScreen(
     Spacer(Modifier.height(12.dp))
     TideCard {
         Text("开始前请确认", fontWeight = FontWeight.Bold)
-        listOf("使用自有账号，不用于他人账号", "仅观看与搜索，遇到验证时由本人处理", "单日观看不超过 4 小时，超限自动停止", "数据只存本机，异常截图默认关闭").forEach {
+        listOf("使用自有账号，不用于他人账号", "仅观看与搜索，遇到验证时由本人处理", "浏览不限时长，可随时暂停或结束任务", "数据只存本机，异常截图默认关闭").forEach {
             Row {
                 Text("✓  ", color = Teal, fontWeight = FontWeight.Bold)
                 Text(it, color = Ink2, fontSize = 14.sp)
@@ -41,7 +41,7 @@ internal fun WelcomeScreen(
         TideRow("系统版本", "Android " + state.version)
     }
     TideButton("进入控制台", onClick = enter)
-    Text("0.3.0 · 界面预览 · 仅供内部自用", color = Ink2, fontSize = 12.sp)
+    Text("潮汐 · 个人自用 · 仅本机运行", color = Ink2, fontSize = 12.sp)
 }
 
 @Preview(showBackground = true)

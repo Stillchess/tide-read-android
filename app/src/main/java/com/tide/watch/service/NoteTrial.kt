@@ -102,7 +102,7 @@ internal class NoteTrial(
         reader.rememberSource(window)
         emptyReason = "未找到可确认的笔记封面"
         val card = choose(window) ?: return emptyReason
-        if (!service.withinLimits(strategy) || !ready()) return "已达到限制"
+        if (!service.serviceMayResume(strategy) || !ready()) return "任务已暂停"
         val current =
             cards(window).firstOrNull {
                 it.key == card.key && it.area == card.area
@@ -128,7 +128,7 @@ internal class NoteTrial(
     suspend fun resumeDetail(window: Int): String {
         canRecover = false
         incomplete = null
-        if (!service.withinLimits(strategy) || !ready()) return "恢复等待"
+        if (!service.serviceMayResume(strategy) || !ready()) return "恢复等待"
         val detail = inspect() ?: return "页面待确认"
         if (detail.windowId != window) return "窗口变化"
         return watchAndReturn(detail, sourceWindow.takeIf { it >= 0 } ?: window, null)
@@ -155,14 +155,14 @@ internal class NoteTrial(
             } finally {
                 service.stopStay()
             }
-        if (!success) return incomplete ?: "页面发生变化或达到限制"
+        if (!success) return incomplete ?: "页面变化或任务暂停"
         if (!skipped && strategy.commentDepth > 0 && detail.kind == DetailKind.VIDEO) {
             if (!readVideoComments(detail.windowId)) return "请确认视频评论页"
         }
-        val readBody = !skipped && strategy.commentDepth > 0 && detail.kind == DetailKind.IMAGE
+        val readBody = !skipped && detail.kind == DetailKind.IMAGE
         val knownNote = readBody && detail.windowId >= 0 && detail.windowId == service.noteActivityWindow
         val commentsChanged = readBody && !readComments(detail.windowId)
-        if (!ready() || !service.withinLimits(strategy) || !ready()) return "等待重新识别"
+        if (!ready() || !service.serviceMayResume(strategy) || !ready()) return "等待重新识别"
         if (readBody) {
             android.util.Log.i(
                 "TideTrial",
@@ -194,7 +194,7 @@ internal class NoteTrial(
     }
 
     suspend fun recoverKnownPage(): Boolean {
-        if (!canRecover || !service.withinLimits(strategy) || !ready()) return false
+        if (!canRecover || !service.serviceMayResume(strategy) || !ready()) return false
         val frame = reader.read(false)
         val snapshot = frame.frame ?: return false
         if (!PageSafety.canReturn(snapshot, frame.reason)) {
@@ -213,7 +213,7 @@ internal class NoteTrial(
     }
 
     private suspend fun readVideoComments(window: Int): Boolean {
-        if (!service.withinLimits(strategy) || !ready()) return false
+        if (!service.serviceMayResume(strategy) || !ready()) return false
         val current = reader.read(false)
         if (current.id != window || inspect()?.kind != DetailKind.VIDEO) return false
         val root = current.windowRoot ?: return false
@@ -254,7 +254,9 @@ internal class NoteTrial(
     ): Boolean {
         val snapshot = frame.frame ?: return false
         val sameActivity = knownNote && frame.id == service.noteActivityWindow
-        return PageSafety.scrolledNote(snapshot, frame.reason, sameActivity)
+        val confirmed = PageSafety.scrolledNote(snapshot, frame.reason, sameActivity)
+        android.util.Log.i("TideTrial", "commentReturn=$confirmed sameActivity=$sameActivity reason=${frame.reason}")
+        return confirmed
     }
 
     private suspend fun confirmAfterComments(
@@ -283,7 +285,7 @@ internal class NoteTrial(
         if (screen !in setOf(Screen.UNKNOWN, Screen.IMAGE, Screen.VIDEO)) return false
         val observed = inspect()
         if (observed != null) return observed.windowId == detail.windowId && observed.kind == detail.kind
-        if (strategy.commentDepth == 0 || detail.kind != DetailKind.IMAGE) return false
+        if (detail.kind != DetailKind.IMAGE) return false
         val labels = snapshot.labels
         if (labels.any { it in setOf("首页", "搜索结果", "综合", "发现", "推荐页") }) return false
         return commentPage(frame) ||
@@ -301,54 +303,64 @@ internal class NoteTrial(
             snapshot.labels.any { it.contains("条评论") || it == "回复" || it.contains("说点什么") }
     }
 
+    private fun visibleLines(frame: Reading): List<VisibleLine> {
+        val root = frame.windowRoot ?: return emptyList()
+        val height = frame.bounds.height().coerceAtLeast(1)
+        return children(root).flatMap { node ->
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (!Rect.intersects(rect, frame.bounds)) return@flatMap emptyList()
+            val top = (rect.top - frame.bounds.top) * PERCENT / height
+            val bottom = (rect.bottom - frame.bounds.top) * PERCENT / height
+            listOfNotNull(node.text, node.contentDescription).mapNotNull {
+                val label = it.toString().trim()
+                if (label.isEmpty()) null else VisibleLine(label, top, bottom)
+            }
+        }.distinct()
+    }
+
     private suspend fun readComments(
         window: Int,
         video: Boolean = false,
     ): Boolean {
-        val viewport = CommentViewport()
+        val limit = if (video) minOf(strategy.commentDepth, VIDEO_SCROLLS) else strategy.commentDepth
+        val flow = ReadingFlow(limit, video)
         var moved = false
-        var limit = if (video) minOf(strategy.commentDepth, VIDEO_SCROLLS) else strategy.commentDepth
-        var comments = 0
-        var body = 0
-        while (comments < limit) {
-            if (!service.withinLimits(strategy) || !ready()) return false
+        while (true) {
+            if (!service.serviceMayResume(strategy) || !ready()) return false
             val frame = reader.read(false)
-            val labels = frame.frame?.labels ?: return false
             if (frame.id != window) return false
             if (video && !videoSheet(frame)) return false
-            if (!video && !commentPage(frame)) return !moved
-            val end = viewport.end(labels)
-            if (end != null) {
-                android.util.Log.i("TideTrial", "commentEnd=$end segments=$comments window=$window")
-                return true
+            if (!video && !commentPage(frame) && !commentWindow(frame, window == service.noteActivityWindow)) {
+                return !moved
             }
-            val anchor =
-                frame.windowRoot?.let { root ->
-                    children(root).firstNotNullOfOrNull { node ->
-                        val text = (node.text ?: node.contentDescription)?.toString().orEmpty()
-                        if (!text.contains("条评论")) return@firstNotNullOfOrNull null
-                        val rect = Rect()
-                        node.getBoundsInScreen(rect)
-                        (rect.centerY() - frame.bounds.top).toFloat() / frame.bounds.height()
-                    }
+            val step = flow.next(visibleLines(frame))
+            android.util.Log.i("TideTrial", "reading=$step window=$window")
+            val message =
+                when (step.section) {
+                    Section.END -> return true
+                    Section.BODY -> "阅读正文 · 第${step.number}屏"
+                    Section.POSITION -> "定位评论区"
+                    Section.COMMENTS -> "阅读评论 · 第${step.number}屏"
                 }
-            limit = minOf(limit, PhonePolicy.comments(labels, strategy.commentDepth))
-            if (limit <= comments) return true
-            val readingBody = !video && comments == 0 && ReadingPolicy.body(labels, anchor)
-            if (readingBody && body >= MAX_BODY) return true
-            val message = if (readingBody) "正文阅读 ${++body}" else "阅读评论 ${++comments}/$limit"
             progress(message)
             service.beginStay()
             try {
-                if (!service.scrollComments(frame.bounds)) return false
-                moved = true
-                delay(if (readingBody) BODY_MS else strategy.commentMs)
+                delay(if (step.section == Section.COMMENTS) strategy.commentMs else BODY_MS)
             } finally {
                 service.stopStay()
             }
+            if (!ready()) return false
             record(message)
+            if (!step.scroll && step.section == Section.COMMENTS) return true
+            if (!step.scroll) continue
+            if (!ready() || !service.serviceMayResume(strategy)) return false
+            val latest = reader.read(false)
+            if (latest.id != window || (if (video) !videoSheet(latest) else !commentPage(latest))) return false
+            if (!service.scrollComments(latest.bounds)) return false
+            moved = true
+            delay(TICK)
         }
-        return true
     }
 
     private var skipped = false
@@ -421,7 +433,7 @@ internal class NoteTrial(
                 record("视频按时停留 $seconds 秒")
                 return true
             }
-            if (!ready() || !service.withinLimits(strategy)) return false
+            if (!ready() || !service.serviceMayResume(strategy)) return false
             service.beginStay()
             delay(SECOND)
             ticks++
@@ -453,7 +465,7 @@ internal class NoteTrial(
         while (viewed < limit) {
             var index = current.index
             repeat(strategy.imageSeconds()) {
-                if (!ready() || !service.withinLimits(strategy)) return false
+                if (!ready() || !service.serviceMayResume(strategy)) return false
                 val fresh = inspect() ?: return false
                 if (fresh.kind != DetailKind.IMAGE || fresh.windowId != current.windowId) return false
                 if (index != null && fresh.index != null && fresh.index != index) return false
@@ -478,7 +490,7 @@ internal class NoteTrial(
                     position.second
                 }
             if (position.first >= goal || viewed >= limit) return true
-            if (!ready() || !service.withinLimits(strategy)) return false
+            if (!ready() || !service.serviceMayResume(strategy)) return false
             val pageNow = inspect() ?: return false
             if (pageNow.kind != DetailKind.IMAGE || pageNow.index != position) return false
             if (pageNow.windowId != current.windowId) return unfinished("图文窗口已变化")
@@ -526,7 +538,7 @@ internal class NoteTrial(
         detail: Detail,
         index: Pair<Int, Int>,
     ): Detail? {
-        if (!service.withinLimits(strategy) || !ready()) return null
+        if (!service.serviceMayResume(strategy) || !ready()) return null
         val next = turn(detail, index)
         if (next != null || !ready()) return next
         val check = inspect()
@@ -868,7 +880,6 @@ internal class NoteTrial(
         const val AI_MARGIN = 0.03f
         const val FILTER_MARGIN = 0.015f
         const val VIDEO_SCROLLS = 3
-        const val MAX_BODY = 4
         const val BODY_MS = 2200L
         const val PAGE_POLLS = 7
         const val PAGE_DELAY = 300L

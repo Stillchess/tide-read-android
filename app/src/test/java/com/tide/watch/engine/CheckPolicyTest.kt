@@ -30,8 +30,6 @@ internal class CheckPolicyTest {
     @Test
     fun reasonsAreDistinct() {
         assertEquals("夜间静默", CheckPolicy.gate(Gate.QUIET).message)
-        assertEquals("已到休息时间", CheckPolicy.gate(Gate.REST).message)
-        assertEquals("已达到运行上限", CheckPolicy.gate(Gate.LIMIT).message)
         assertEquals(Reason.entries.size, Reason.entries.map { it.message }.distinct().size)
     }
 

@@ -74,7 +74,7 @@ internal class LocalState(context: Context) {
                 config.allImages,
                 config.fullVideo,
             )
-        model.settings = SettingsUiState(config.stopOnLimit, config.quiet, config.remoteKill)
+        model.settings = SettingsUiState(config.quiet, config.remoteKill)
         model.errors = ErrorsUiState(config.undo, config.screenshotOnError)
         model.pending = dao.alert()?.pending ?: true
         val last = dao.last()?.state
@@ -91,6 +91,6 @@ internal fun DemoModel.snapshot() =
         videoStayMinSec = pace.low.toInt(),
         videoStayMaxSec = pace.high.toInt(),
         skipLive = content.skip, skipAd = content.skip, skipShopCard = content.skip, dedupe = content.unique,
-        autoPlayPause = pace.auto, stopOnLimit = settings.limit, quiet = settings.quiet, remoteKill = settings.remote,
+        autoPlayPause = pace.auto, quiet = settings.quiet, remoteKill = settings.remote,
         undo = errors.undo, screenshotOnError = errors.screenshot,
     )

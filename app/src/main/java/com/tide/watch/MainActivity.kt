@@ -14,6 +14,16 @@ import dagger.hilt.android.AndroidEntryPoint
 /** 所有手机页面共用的入口。 */
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        com.tide.watch.service.WatchService.homeVisible()
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (hasWindowFocus()) com.tide.watch.service.WatchService.homeVisible()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

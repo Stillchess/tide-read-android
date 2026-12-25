@@ -22,9 +22,9 @@ internal class EngineTest {
     fun tenStepsThenStop() {
         runBlocking {
             assertTrue(engine.prepare(true))
-            repeat(10) { engine.step(frame("推荐页"), Usage(swipes = it), noon) }
+            repeat(10) { engine.step(frame("推荐页"), noon) }
             engine.stop()
-            engine.step(frame("推荐页"), Usage(), noon)
+            engine.step(frame("推荐页"), noon)
             assertEquals(List(10) { Operation.NEXT }, actions)
             assertEquals(Phase.STOPPED, engine.state.value)
         }
@@ -34,16 +34,15 @@ internal class EngineTest {
     fun verificationOverridesFeedAndNeedsManualResume() {
         runBlocking {
             engine.prepare(true)
-            engine.step(frame("推荐页", "请完成验证"), Usage(), noon)
-            engine.step(frame("推荐页"), Usage(), noon)
+            engine.step(frame("推荐页", "请完成验证"), noon)
+            engine.step(frame("推荐页"), noon)
             assertTrue(actions.isEmpty())
             assertEquals(Phase.WAITING_HUMAN, engine.state.value)
             assertFalse(engine.prepare(false))
             assertTrue(engine.prepare(true))
-            engine.step(frame("推荐页"), Usage(swipes = 400), noon)
-            assertEquals(Phase.FAULT, engine.state.value)
-            assertFalse(engine.prepare(true))
-            assertTrue(actions.isEmpty())
+            repeat(401) { engine.step(frame("推荐页"), noon) }
+            assertEquals(Phase.RUNNING, engine.state.value)
+            assertEquals(401, actions.size)
         }
     }
 
@@ -54,7 +53,7 @@ internal class EngineTest {
         runBlocking {
             cases.forEach {
                 engine.prepare(true)
-                engine.step(it, Usage(), noon)
+                engine.step(it, noon)
                 assertEquals(Phase.WAITING_HUMAN, engine.state.value)
             }
             assertTrue(actions.isEmpty())
@@ -65,7 +64,7 @@ internal class EngineTest {
     fun networkRetriesAreBounded() {
         runBlocking {
             engine.prepare(true)
-            repeat(4) { engine.step(frame("网络异常"), Usage(), noon) }
+            repeat(4) { engine.step(frame("网络异常"), noon) }
             assertEquals(List(3) { Operation.RETRY } + Operation.WAIT, logs)
             assertEquals(Phase.PAUSED, engine.state.value)
             assertTrue(actions.isEmpty())
@@ -77,7 +76,7 @@ internal class EngineTest {
         runBlocking {
             engine.prepare(true)
             listOf("搜索结果", "视频详情", "视频详情", "搜索结果", "视频详情").forEach {
-                engine.step(frame(it), Usage(), noon)
+                engine.step(frame(it), noon)
             }
             val expected =
                 listOf(Operation.OPEN_NOTE, Operation.STAY, Operation.BACK) +
@@ -89,11 +88,10 @@ internal class EngineTest {
     @Test
     fun boundariesAndWeights() {
         val strategy = Strategy(config, Random(9))
-        assertEquals(Gate.QUIET, strategy.gate(LocalTime.of(23, 0), Usage()))
-        assertEquals(Gate.OPEN, strategy.gate(LocalTime.of(7, 0), Usage()))
-        assertEquals(Gate.LIMIT, strategy.gate(noon, Usage(hourlySeconds = 2400)))
-        assertEquals(Gate.LIMIT, strategy.gate(noon, Usage(dailySeconds = 14400)))
-        assertEquals(Gate.REST, strategy.gate(noon, Usage(continuousSeconds = 3000)))
+        assertEquals(Gate.QUIET, strategy.gate(LocalTime.of(23, 0)))
+        assertEquals(Gate.OPEN, strategy.gate(LocalTime.of(7, 0)))
+        val anytime = Strategy(config.copy(quiet = false), Random(9))
+        repeat(1440) { assertEquals(Gate.OPEN, anytime.gate(LocalTime.MIDNIGHT.plusMinutes(it.toLong()))) }
         val samples = List(10000) { strategy.source() }
         assertTrue(samples.count { it == Source.SEARCH } in 4700..5300)
         repeat(500) {

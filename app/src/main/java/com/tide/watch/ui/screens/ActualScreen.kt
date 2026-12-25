@@ -44,7 +44,7 @@ internal fun ActualScreen(
     } else {
         Text("今日概览", style = Heading)
         Text("$today · 本机记录", color = Ink2, fontSize = 12.sp)
-        Summary(model, daily, open)
+        Summary(daily, open)
         val actions =
             remember(dao, today) {
                 dao?.realActions(today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
@@ -85,21 +85,15 @@ private const val LOOKBACK = 6L
 
 @Composable
 private fun Summary(
-    model: DemoModel,
     rows: List<TaskEntity>,
     open: (Page) -> Unit,
 ) {
     val status by WatchService.status.collectAsState()
-    val limit = model.snapshot().dailyWatchLimitMin * 60L
     val used = rows.measured().seconds
     TideCard {
         TideRow("浏览状态", if (status.running) status.message else rows.firstOrNull()?.state ?: "今日未运行")
         Text(elapsed(used), style = Heading, fontSize = 40.sp)
-        Text("今日浏览时长 · 剩余 ${elapsed((limit - used).coerceAtLeast(0))}", fontSize = 12.sp, color = Ink2)
-        LinearProgressIndicator(
-            progress = { (used.toFloat() / limit).coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Text("今日浏览时长 · 不限时长", fontSize = 12.sp, color = Ink2)
         if (status.running) {
             TideButton("结束任务", onClick = WatchService::stopCheck)
         } else {

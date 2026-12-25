@@ -7,7 +7,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
 import com.tide.watch.ui.components.*
@@ -34,17 +33,7 @@ internal fun RunScreen(
         }
         Text("已运行", color = Line, fontSize = 13.sp)
         Text("01:42:18", style = Heading, fontSize = 48.sp, color = Color.White)
-        Box(Modifier.size(170.dp), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.fillMaxSize().padding(6.dp)) {
-                val ring = Stroke(9.dp.toPx(), cap = StrokeCap.Round)
-                drawCircle(Color.White.copy(alpha = 0.12f), style = ring)
-                drawArc(Crimson, -90f, 360f * 0.42f, false, style = ring)
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("42%", style = Heading, color = Color.White, fontSize = 36.sp)
-                Text("今日额度已用", color = Line, fontSize = 12.sp)
-            }
-        }
+        Text("不限时长", color = Line, fontSize = 14.sp)
         val word = model.library.words.firstOrNull()
         val action =
             when {

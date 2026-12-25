@@ -14,7 +14,7 @@ import com.tide.watch.navigation.Page
 import com.tide.watch.ui.components.*
 import com.tide.watch.ui.theme.*
 
-internal data class SettingsUiState(val limit: Boolean = true, val quiet: Boolean = true, val remote: Boolean = false)
+internal data class SettingsUiState(val quiet: Boolean = true, val remote: Boolean = false)
 
 @Composable
 internal fun SettingsScreen(
@@ -25,7 +25,7 @@ internal fun SettingsScreen(
     val status by com.tide.watch.service.WatchService.status.collectAsState()
     TideCard {
         Text("安全", fontWeight = FontWeight.Bold)
-        TideRow("使用上限保护", "已开启")
+        TideRow("浏览时长", "不限时长")
         ToggleRow("夜间静默 23:00–07:00", settings.quiet) { model.settings = settings.copy(quiet = it) }
         TideRow("权限与设备", "查看") { open(Page.DEVICE) }
     }
@@ -55,7 +55,7 @@ internal fun SettingsScreen(
             TideRow(page.title, "") { open(page) }
         }
     }
-    Text("潮汐 0.3.0 · 仅本机运行 · 内部自用", color = Ink2, fontSize = 12.sp)
+    Text("潮汐 · 个人自用 · 仅本机运行", color = Ink2, fontSize = 12.sp)
 }
 
 @Preview(showBackground = true)

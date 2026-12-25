@@ -26,7 +26,7 @@ internal fun PaceScreen(
     var auto by rememberSaveable { mutableStateOf(model.pace.auto) }
     var images by rememberSaveable { mutableStateOf(model.pace.allImages) }
     var video by rememberSaveable { mutableStateOf(model.pace.fullVideo) }
-    EditorHeader("节奏与上限", back, "保存") {
+    EditorHeader("浏览节奏", back, "保存") {
         model.pace = PaceUiState(mode, low, high, auto, images, video)
         back()
     }
@@ -52,18 +52,13 @@ internal fun PaceScreen(
         TideRow("图文翻页", if (images) "翻到末页 · 每张 2 – 6 秒" else "1 – 4 张 · 每张 2 – 6 秒")
         ToggleRow("图文翻到最后一张", images) { images = it }
         ToggleRow("视频播放到结尾", video) { video = it }
-        Text("任务页可覆盖这里的默认策略。进度不可读时按节奏停留。", style = MaterialTheme.typography.bodySmall)
+        Text("任务页可覆盖这里的默认策略。单条视频的等待时间可在任务页设置。", style = MaterialTheme.typography.bodySmall)
         TideRow("无法确认播放进度", "不计入完成")
     }
     TideCard {
-        Text("每日上限", fontWeight = FontWeight.Bold)
-        TideRow("单日观看", "4 小时")
-        TideRow("每小时最多", "40 分钟")
-        TideRow("单日滑动", "≤ 400 次")
-        TideRow("连续观看后休息", "每 50 分钟歇 10 分钟")
-        TideRow("夜间静默", "23:00 – 07:00")
+        TideRow("任务时长", "不限时长")
+        TideRow("夜间静默", if (model.settings.quiet) "23:00 – 07:00" else "未开启")
     }
-    TideBanner("超过任一上限自动停止，并在告警中心记录")
 }
 
 @Preview(showBackground = true)

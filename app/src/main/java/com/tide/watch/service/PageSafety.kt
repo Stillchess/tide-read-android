@@ -13,8 +13,10 @@ internal object PageSafety {
         reason: Reason,
         sameActivity: Boolean,
     ): Boolean {
-        if (reason != Reason.UNKNOWN || snapshot.app != PageRecognizer.TARGET) return false
-        if (PageRecognizer.recognize(snapshot).screen != Screen.UNKNOWN) return false
+        if (snapshot.app != PageRecognizer.TARGET) return false
+        val screen = PageRecognizer.recognize(snapshot).screen
+        if (screen == Screen.AD && reason == Reason.WAIT && sameActivity) return inlineAdInComments(snapshot)
+        if (screen != Screen.UNKNOWN || reason != Reason.UNKNOWN) return false
         val labels = snapshot.labels
         val blocked = setOf("首页", "发现", "搜索结果", "综合", "推荐页", "搜索", "继续追问", "发送", "取消", "确认")
         if (labels.isEmpty() || labels.any { it in blocked }) return false
@@ -23,6 +25,16 @@ internal object PageSafety {
             (replies && (commentSheet(labels) || labels.any { "说点什么" in it }))
     }
 
+    private fun inlineAdInComments(snapshot: Snapshot): Boolean {
+        val labels = snapshot.labels
+        if (labels.any { it in adNavigation || it.contains("小红书号") }) return false
+        val withoutAd = snapshot.copy(labels = labels.filterNot { "广告" in it || "赞助" in it }.toSet())
+        if (PageRecognizer.recognize(withoutAd).screen !in setOf(Screen.IMAGE, Screen.UNKNOWN)) return false
+        return scrolledNote(withoutAd, Reason.UNKNOWN, true) ||
+            (labels.any { it == "返回" || it == "返回上一页" } && labels.any { it.contains("条评论") })
+    }
+
+    private val adNavigation = setOf("用户主页", "立即购买", "立即下载", "立即打开", "进入直播间", "商品卡", "了解详情")
     private val comments = Regex("""(?:共\s*)?\d+\s*条评论|暂无评论|全部评论|抢首评""")
     private val button = Regex("""评论(?:[，, ]*\d+(?:\.\d+)?万?)?(?:按钮)?""")
 

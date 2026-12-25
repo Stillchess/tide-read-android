@@ -9,12 +9,12 @@ internal class CommentViewport {
         return if (seen.add(content)) null else "unchanged"
     }
 
-    private companion object {
+    companion object {
         val endings =
             setOf(
                 "暂无评论", "暂无评论，快来抢沙发", "共0条评论", "共 0 条评论", "0条评论",
-                "没有更多评论了", "没有更多评论", "已显示全部评论", "已经到底了", "没有更多了", "到底了", "- THE END -",
+                "没有更多评论了", "没有更多评论", "已显示全部评论", "已经到底了", "没有更多了", "到底了", "已到底", "- THE END -",
             )
-        val transient = Regex("""(?:刚刚|\d+分钟前|\d+秒前|\d{1,2}:\d{2}|\d+|加载中[.…]*)""")
+        private val transient = Regex("""(?:刚刚|\d+分钟前|\d+秒前|\d{1,2}:\d{2}|\d+|加载中[.…]*)""")
     }
 }

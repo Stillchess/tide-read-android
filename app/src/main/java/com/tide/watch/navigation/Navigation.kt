@@ -17,7 +17,7 @@ internal enum class Page(val title: String, val tab: String = "", val icon: Int 
     START("启动与须知"),
     HOME("今日概览", "首页", R.drawable.home),
     CONTENT("赛道与内容"),
-    PACE("节奏与上限"),
+    PACE("浏览节奏"),
     RUN("运行中"),
     OVERLAY("悬浮窗"),
     SEARCH("关键词浏览"),
