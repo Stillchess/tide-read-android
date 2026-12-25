@@ -107,8 +107,10 @@ internal class FloatingControls(
     }
 
     fun update(value: PanelState) {
+        if (view.state == value) return
+        val redraw = !view.ball || view.state.paused != value.paused
         view.state = value
-        view.invalidate()
+        if (redraw) view.invalidate()
     }
 
     fun result() {

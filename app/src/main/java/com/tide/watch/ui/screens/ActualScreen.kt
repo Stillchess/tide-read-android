@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
+import com.tide.watch.data.ActionSummary
 import com.tide.watch.data.TaskEntity
 import com.tide.watch.domain.*
 import com.tide.watch.navigation.Page
@@ -26,16 +27,20 @@ internal fun ActualScreen(
     open: (Page) -> Unit,
 ) {
     val dao = model.local?.repository?.dao
-    val flow = remember(dao) { dao?.actualTasks() }
-    val rows = flow?.collectAsState(initial = emptyList())?.value.orEmpty()
     var today by remember { mutableStateOf(LocalDate.now()) }
+    val flow =
+        remember(dao, today, weekly) {
+            val firstDay = if (weekly) today.minusDays(LOOKBACK) else today
+            dao?.actualTasks(firstDay.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
+        }
+    val rows = flow?.collectAsState(initial = emptyList())?.value.orEmpty()
     LaunchedEffect(Unit) {
         while (true) {
             delay(30000L)
             today = LocalDate.now()
         }
     }
-    val daily = rows.day(today)
+    val daily = remember(rows, today) { rows.day(today) }
     if (weekly) {
         val days = (6 downTo 0).map { today.minusDays(it.toLong()) }
         val groups = days.map { rows.day(it) }
@@ -48,11 +53,11 @@ internal fun ActualScreen(
         val actions =
             remember(dao, today) {
                 dao?.realActions(today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
-            }?.collectAsState(initial = emptyList())?.value.orEmpty()
+            }?.collectAsState(initial = ActionSummary())?.value ?: ActionSummary()
         TideCard {
-            TideRow("完成阅读", "图文 ${actions.count { it == "完成图文" }} · 视频 ${actions.count { it == "完成视频" }}")
-            TideRow("确认翻页", "${actions.count { it == "图文翻页已确认" }} 次")
-            TideRow("重新识别", "${actions.count { it.startsWith("恢复 ·") }} 次")
+            TideRow("完成阅读", "图文 ${actions.images} · 视频 ${actions.videos}")
+            TideRow("确认翻页", "${actions.pages} 次")
+            TideRow("重新识别", "${actions.recoveries} 次")
         }
         Metrics(daily)
         Shortcuts(open, model)

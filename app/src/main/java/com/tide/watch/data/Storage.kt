@@ -119,10 +119,17 @@ internal data class TaskEntity(
     val swipes: Int = 0,
 )
 
+internal data class ActionSummary(
+    val images: Int = 0,
+    val videos: Int = 0,
+    val pages: Int = 0,
+    val recoveries: Int = 0,
+)
+
 @Dao
 internal interface TideDao {
-    @Query("SELECT * FROM TaskEntity WHERE demo=0 ORDER BY started DESC LIMIT 5000")
-    fun actualTasks(): Flow<List<TaskEntity>>
+    @Query("SELECT * FROM TaskEntity WHERE demo=0 AND started >= :since ORDER BY started DESC LIMIT 5000")
+    fun actualTasks(since: Long): Flow<List<TaskEntity>>
 
     @Query("SELECT * FROM TaskEntity WHERE demo=0 AND started >= :since")
     suspend fun recent(since: Long): List<TaskEntity>
@@ -146,9 +153,13 @@ internal interface TideDao {
     suspend fun wasSeen(key: String): Boolean
 
     @Query(
-        "SELECT action FROM AuditLogEntity WHERE time >= :since AND taskId IN (SELECT id FROM TaskEntity WHERE demo=0)",
+        """SELECT COUNT(CASE WHEN action='完成图文' THEN 1 END) AS images,
+            COUNT(CASE WHEN action='完成视频' THEN 1 END) AS videos,
+            COUNT(CASE WHEN action='图文翻页已确认' THEN 1 END) AS pages,
+            COUNT(CASE WHEN action LIKE '恢复 ·%' THEN 1 END) AS recoveries
+            FROM AuditLogEntity WHERE time >= :since AND taskId IN (SELECT id FROM TaskEntity WHERE demo=0)""",
     )
-    fun realActions(since: Long): Flow<List<String>>
+    fun realActions(since: Long): Flow<ActionSummary>
 
     @Query("SELECT * FROM AuditLogEntity ORDER BY id DESC LIMIT 500")
     fun logs(): Flow<List<AuditLogEntity>>

@@ -2,10 +2,15 @@ package com.tide.watch.ui.screens
 
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.tide.watch.data.AlertEntity
 import com.tide.watch.data.AuditLogEntity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+
+private const val LOG_CACHE_MS = 15000L
 
 internal data class ContentUiState(val track: String = "家居", val skip: Boolean = true, val unique: Boolean = true)
 
@@ -33,7 +38,12 @@ internal class DemoModel : ViewModel() {
         if (loaded) return
         runCatching {
             target.restore(this)
-            logs = target.repository.dao.logs()
+            logs =
+                target.repository.dao.logs().stateIn(
+                    viewModelScope,
+                    SharingStarted.WhileSubscribed(stopTimeoutMillis = LOG_CACHE_MS, replayExpirationMillis = 0),
+                    emptyList(),
+                )
             local = target
             loaded = true
         }.onFailure { storageError = true }

@@ -29,9 +29,12 @@ internal fun CheckScreen(
 ) {
     val context = LocalContext.current
     val status by WatchService.status.collectAsState()
-    val target = context.packageManager.getLaunchIntentForPackage(PageRecognizer.TARGET)
-    val terms = model.library.words.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-    val prefs = context.getSharedPreferences("task_preferences", 0)
+    val target = remember(context) { context.packageManager.getLaunchIntentForPackage(PageRecognizer.TARGET) }
+    val terms =
+        remember(model.library.words) {
+            model.library.words.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        }
+    val prefs = remember(context) { context.getSharedPreferences("task_preferences", 0) }
     var source by rememberSaveable { mutableIntStateOf(if (search) 1 else prefs.getInt("source", 0)) }
     var index by rememberSaveable { mutableIntStateOf(0) }
     var photos by rememberSaveable { mutableIntStateOf(prefs.getInt("photos", if (model.pace.allImages) 2 else 0)) }
@@ -151,11 +154,11 @@ internal fun CheckScreen(
     }
     if (error.isNotEmpty()) Text(error, color = Crimson)
     TideButton("开始持续浏览", enabled = ready) {
-        prefs.edit().putInt("source", source).apply()
-        prefs.edit().putInt("share", share).putInt("mode", mode).putInt("cap", cap).putInt("dwell", dwell)
-            .putInt("videoRatio", videoRatio).putInt("imageRatio", imageRatio).apply()
-        prefs.edit().putInt("photos", photos).putInt("movies", movies).putInt("segments", depth).apply()
-        prefs.edit().putBoolean("rotate", rotate).putInt("every", every)
+        prefs.edit().putInt("source", source)
+            .putInt("share", share).putInt("mode", mode).putInt("cap", cap).putInt("dwell", dwell)
+            .putInt("videoRatio", videoRatio).putInt("imageRatio", imageRatio)
+            .putInt("photos", photos).putInt("movies", movies).putInt("segments", depth)
+            .putBoolean("rotate", rotate).putInt("every", every)
             .putBoolean("automatic", automatic).putInt("idle", idle).apply()
         val config =
             model.snapshot().copy(

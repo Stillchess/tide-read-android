@@ -60,7 +60,6 @@ internal class NoteTrial(
     fun alignSearch(frame: Reading): Boolean {
         val term = reader.searchTerm
         if (term.isBlank() || frame.reason != Reason.READY) return false
-        val root = frame.windowRoot ?: return false
         val tabs =
             when (strategy.mode) {
                 1 -> setOf("视频")
@@ -68,7 +67,7 @@ internal class NoteTrial(
                 else -> setOf("综合", "全部")
             }
         val bar =
-            children(root).filter { node ->
+            frame.visibleNodes.filter { node ->
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
                 rect.centerY() < frame.bounds.top + frame.bounds.height() / 4 &&
@@ -123,7 +122,7 @@ internal class NoteTrial(
     }
 
     fun isDetail(frame: Reading): Boolean =
-        frame.reason in setOf(Reason.UNKNOWN, Reason.WAIT) && inspect()?.windowId == frame.id
+        frame.reason in setOf(Reason.UNKNOWN, Reason.WAIT) && inspect(frame)?.windowId == frame.id
 
     suspend fun resumeDetail(window: Int): String {
         canRecover = false
@@ -215,10 +214,9 @@ internal class NoteTrial(
     private suspend fun readVideoComments(window: Int): Boolean {
         if (!service.serviceMayResume(strategy) || !ready()) return false
         val current = reader.read(false)
-        if (current.id != window || inspect()?.kind != DetailKind.VIDEO) return false
-        val root = current.windowRoot ?: return false
+        if (current.id != window || inspect(current)?.kind != DetailKind.VIDEO) return false
         val button =
-            children(root).singleOrNull { node ->
+            current.visibleNodes.singleOrNull { node ->
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
                 node.isClickable && node.isEnabled && rect.centerX() > current.bounds.centerX() &&
@@ -238,7 +236,7 @@ internal class NoteTrial(
         delay(SECOND)
         if (!ready()) return false
         val returned = reader.read(false)
-        return returned.id == window && !videoSheet(returned) && inspect()?.kind == DetailKind.VIDEO
+        return returned.id == window && !videoSheet(returned) && inspect(returned)?.kind == DetailKind.VIDEO
     }
 
     private fun videoSheet(frame: Reading): Boolean {
@@ -283,7 +281,7 @@ internal class NoteTrial(
         val snapshot = frame.frame ?: return false
         val screen = PageRecognizer.recognize(snapshot).screen
         if (screen !in setOf(Screen.UNKNOWN, Screen.IMAGE, Screen.VIDEO)) return false
-        val observed = inspect()
+        val observed = inspect(frame)
         if (observed != null) return observed.windowId == detail.windowId && observed.kind == detail.kind
         if (detail.kind != DetailKind.IMAGE) return false
         val labels = snapshot.labels
@@ -304,9 +302,8 @@ internal class NoteTrial(
     }
 
     private fun visibleLines(frame: Reading): List<VisibleLine> {
-        val root = frame.windowRoot ?: return emptyList()
         val height = frame.bounds.height().coerceAtLeast(1)
-        return children(root).flatMap { node ->
+        return frame.visibleNodes.flatMap { node ->
             val rect = Rect()
             node.getBoundsInScreen(rect)
             if (!Rect.intersects(rect, frame.bounds)) return@flatMap emptyList()
@@ -578,13 +575,13 @@ internal class NoteTrial(
         index: Pair<Int, Int>,
     ) = detail.kind == DetailKind.IMAGE && detail.index == Pair(index.first + 1, index.second)
 
-    private fun inspect(): Detail? {
-        val frame = reader.read(false)
+    private fun inspect(frame: Reading = reader.read(false)): Detail? {
         val snapshot = frame.frame ?: return null
-        val root = frame.windowRoot ?: return null
-        val nodes = children(root)
+        val nodes = frame.visibleNodes
         val screen = PageRecognizer.recognize(snapshot).screen
-        TrialDiagnostics.report(nodes, snapshot.labels, screen.name)
+        if (android.util.Log.isLoggable("TideTrial", android.util.Log.DEBUG)) {
+            TrialDiagnostics.report(nodes, snapshot.labels, screen.name)
+        }
         if (PageSafety.canReturn(snapshot, frame.reason)) return null
         val allowed = screen in setOf(Screen.UNKNOWN, Screen.IMAGE, Screen.VIDEO, Screen.FEED)
         if (!allowed || frame.reason !in setOf(Reason.READY, Reason.UNKNOWN, Reason.WAIT)) return null
@@ -601,9 +598,8 @@ internal class NoteTrial(
         val kind = TrialPolicy.kind(snapshot.labels, pager != null || anchored, seek)
         android.util.Log.i("TideTrial", "kind=$kind explicit=${explicit != null} region=${pager != null} back=$back")
         if (kind == DetailKind.UNKNOWN || (!back && pager == null && !seek && explicit == null)) return null
-        val visible = nodes.filter { it.isVisibleToUser }
-        val playback = if (kind == DetailKind.VIDEO) readTime(visible) else null
-        val range = visible.singleOrNull { it.className.toString().endsWith("SeekBar") }?.rangeInfo
+        val playback = if (kind == DetailKind.VIDEO) readTime(nodes) else null
+        val range = nodes.singleOrNull { it.className.toString().endsWith("SeekBar") }?.rangeInfo
         val fraction =
             range?.let {
                 if (it.max > it.min && it.current in it.min..it.max) (it.current - it.min) / (it.max - it.min) else null
@@ -768,8 +764,7 @@ internal class NoteTrial(
     private fun cards(window: Int): List<Card> {
         val frame = reader.read(false)
         if (frame.reason != Reason.READY || frame.id != window) return emptyList()
-        val root = frame.windowRoot ?: return emptyList()
-        val visible = children(root)
+        val visible = frame.visibleNodes
         val minimum = minCoverRow(visible, frame.bounds)
         val lists =
             visible.filter {

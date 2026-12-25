@@ -1,4 +1,6 @@
 package com.tide.watch.navigation
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -34,7 +36,12 @@ internal enum class Page(val title: String, val tab: String = "", val icon: Int 
 @Composable
 internal fun TideNavigation(model: DemoModel = androidx.lifecycle.viewmodel.compose.viewModel()) {
     val nav = rememberNavController()
-    NavHost(nav, Page.START.name) {
+    NavHost(
+        nav,
+        Page.START.name,
+        enterTransition = { EnterTransition.None },
+        exitTransition = { ExitTransition.None },
+    ) {
         Page.entries.forEach { page ->
             composable(page.name) {
                 Frame(model, page, { nav.popBackStack() }) { next ->
@@ -64,6 +71,13 @@ private fun Frame(
         return
     }
     Scaffold(bottomBar = { if (page.tab.isNotEmpty()) TideBottomNav(page, open, model.pending) }) { padding ->
+        if (page == Page.LOG) {
+            Column(Modifier.padding(padding).fillMaxSize()) {
+                Box(Modifier.padding(horizontal = Gutter)) { TideTopBar(page.title, back) }
+                LogScreen(model)
+            }
+            return@Scaffold
+        }
         Column(
             Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(Gutter),
             verticalArrangement = Arrangement.spacedBy(Gap),
@@ -83,7 +97,7 @@ private fun Frame(
                 Page.SETTINGS -> SettingsScreen(model, open)
                 Page.OVERLAY -> Unit
                 Page.RUN -> Unit
-                Page.LOG -> LogScreen(model)
+                Page.LOG -> Unit
                 Page.ALERT -> AlertScreen(model, open)
                 Page.CHECK -> CheckScreen(model)
                 Page.DEVICE -> DeviceScreen(model)
@@ -116,7 +130,7 @@ private fun TideBottomNav(
         Page.entries.filter { it.tab.isNotEmpty() }.forEach { item ->
             val tint = if (item == page) Crimson else Ink3
             Column(
-                Modifier.weight(1f).clickable {
+                Modifier.weight(1f).clickable(enabled = item != page) {
                     open(item)
                 }.padding(vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

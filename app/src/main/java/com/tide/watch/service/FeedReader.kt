@@ -19,7 +19,7 @@ internal data class Reading(
     val frame: Snapshot? = null,
     val bounds: Rect = Rect(),
     val id: Int = -1,
-    val windowRoot: AccessibilityNodeInfo? = null,
+    val visibleNodes: List<AccessibilityNodeInfo> = emptyList(),
 )
 
 internal class FeedReader(private val service: AccessibilityService) {
@@ -91,6 +91,7 @@ internal class FeedReader(private val service: AccessibilityService) {
         window.getBoundsInScreen(bounds)
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         val labels = mutableSetOf<String>()
+        val visible = mutableListOf<AccessibilityNodeInfo>()
         val selected = mutableSetOf<String>()
         queue.add(root)
         var count = 0
@@ -108,6 +109,7 @@ internal class FeedReader(private val service: AccessibilityService) {
                 if (node.isPassword || node.isEditable && node.isFocused) {
                     input = true
                 } else {
+                    if (!node.isEditable) visible.add(node)
                     listOfNotNull(node.text, node.contentDescription).forEach {
                         val label = it.toString().trim()
                         labels.add(label)
@@ -161,6 +163,6 @@ internal class FeedReader(private val service: AccessibilityService) {
                     " window=${window.id} eligible=$eligible",
             )
         }
-        return Reading(reason, snapshot, bounds, window.id, root)
+        return Reading(reason, snapshot, bounds, window.id, visible)
     }
 }

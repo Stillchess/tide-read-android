@@ -3,6 +3,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.tide.watch.navigation.TideNavigation
 import com.tide.watch.ui.components.TideToggle
+import com.tide.watch.ui.screens.DemoModel
+import com.tide.watch.ui.screens.LogScreen
 import com.tide.watch.ui.theme.TideTheme
 import org.junit.Rule
 import org.junit.Test
@@ -12,6 +14,23 @@ import org.junit.Test
 class ControlsTest {
     @get:Rule
     val compose = createComposeRule()
+
+    @Test
+    fun largeLogOnlyComposesVisibleRowsAndFiltersAllRecords() {
+        val model = DemoModel()
+        val records =
+            List(500) { index ->
+                val kind = if (index == 499) "恢复" else "图文"
+                com.tide.watch.data.AuditLogEntity(0L, 1L, "记录-$index", kind, index.toLong())
+            }
+        model.logs = kotlinx.coroutines.flow.flowOf(records)
+        compose.setContent { TideTheme { androidx.compose.foundation.layout.Column { LogScreen(model) } } }
+        compose.onNodeWithText("记录-0").assertExists()
+        compose.onNodeWithText("记录-499").assertDoesNotExist()
+        compose.onNodeWithText("恢复").performClick()
+        compose.onNodeWithText("记录-499").assertExists()
+        compose.onNodeWithText("记录-0").assertDoesNotExist()
+    }
 
     @Test
     fun lockedToggleIgnoresTouches() {
