@@ -21,8 +21,8 @@ android {
         applicationId = "com.tide.watch"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "0.4.3"
+        versionCode = 27
+        versionName = "0.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
@@ -39,6 +39,9 @@ android {
 dependencies {
     implementation(platform(libs.bom))
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-ripple")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.ui:ui-util")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation(libs.activity)
@@ -59,4 +62,10 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 detekt { config.setFrom(rootProject.file("detekt.yml")) }
+
+// Lumo generates upstream source with its own formatting and naming conventions.
+ktlint { filter { exclude("**/ui/lumo/**") } }
+tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
+    exclude("**/ui/lumo/**")
+}
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }

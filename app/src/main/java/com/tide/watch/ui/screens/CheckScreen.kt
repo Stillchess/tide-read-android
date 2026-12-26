@@ -3,6 +3,7 @@ package com.tide.watch.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,7 +15,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -22,6 +26,8 @@ import androidx.compose.ui.unit.sp
 import com.tide.watch.engine.PageRecognizer
 import com.tide.watch.service.WatchService
 import com.tide.watch.ui.components.*
+import com.tide.watch.ui.lumo.components.Accordion
+import com.tide.watch.ui.lumo.components.rememberAccordionState
 import com.tide.watch.ui.theme.*
 
 @Composable
@@ -131,10 +137,7 @@ internal fun CheckScreen(
                                 Text("连续三次找不到新笔记时也会切换。", color = Ink2, fontSize = 12.sp)
                             }
                         }
-                        TideRow("本次搜索", term.ifEmpty { "词库为空" })
-                        if (terms.size > 1) {
-                            TideButton("换个关键词", kind = Kind.GHOST) { index = (index + 1) % terms.size }
-                        }
+                        KeywordPicker(terms, term) { index = it }
                     }
                 }
                 TideCard {
@@ -273,25 +276,46 @@ private fun ExpandableCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val state = rememberAccordionState(expanded, onExpandedChange = { expanded = it })
+    val angle by animateFloatAsState(if (expanded) 180f else 0f, label = "展开指示")
     Surface(shape = RoundedCornerShape(18.dp), color = Color.White, border = BorderStroke(1.dp, Line)) {
-        Column {
-            Row(
-                Modifier.fillMaxWidth().clickable {
-                    expanded = !expanded
-                }.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(title, Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Text(if (expanded) "已展开" else summary, color = Ink2, fontSize = 12.sp)
-                Text(if (expanded) "  ∧" else "  ∨", color = Ink2)
-            }
-            if (expanded) {
+        Accordion(
+            state = state,
+            headerContent = {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(16.dp, 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        summary,
+                        Modifier.weight(1f),
+                        color = Ink2,
+                        fontSize = 12.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    )
+                    Canvas(Modifier.size(20.dp).rotate(angle)) {
+                        val point = Offset(center.x, size.height * 0.64f)
+                        for (x in listOf(0.24f, 0.76f)) {
+                            drawLine(
+                                if (expanded) Teal else Ink2,
+                                Offset(size.width * x, size.height * 0.38f),
+                                point,
+                                2.dp.toPx(),
+                                StrokeCap.Round,
+                            )
+                        }
+                    }
+                }
+            },
+            bodyContent = {
                 Column(
                     Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(Gap),
                     content = content,
                 )
-            }
-        }
+            },
+        )
     }
 }

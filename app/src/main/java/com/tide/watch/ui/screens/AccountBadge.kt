@@ -22,6 +22,7 @@ internal fun lastAccount(): String {
     val prefs = remember(context) { OwnProfile.preferences(context) }
     var account by remember(prefs) { mutableStateOf(prefs.getString(OwnProfile.KEY, null).orEmpty()) }
     DisposableEffect(prefs) {
+        if (prefs.contains(OwnProfile.LEGACY_ID)) prefs.edit().remove(OwnProfile.LEGACY_ID).apply()
         val listener =
             SharedPreferences.OnSharedPreferenceChangeListener { store, key ->
                 if (key == OwnProfile.KEY) account = store.getString(key, null).orEmpty()
@@ -35,16 +36,38 @@ internal fun lastAccount(): String {
 
 @Composable
 internal fun AccountBadge(open: () -> Unit) {
-    val id = lastAccount()
-    Box(
-        Modifier.size(40.dp).background(Ink, CircleShape).clickable(onClick = open)
+    val name = lastAccount()
+    Row(
+        Modifier.widthIn(max = 146.dp).heightIn(min = 48.dp).clickable(onClick = open)
             .semantics { contentDescription = "账号与设备" },
-        contentAlignment = Alignment.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (id.isEmpty()) {
-            Icon(painterResource(R.drawable.me), null, tint = Color.White)
-        } else {
-            Text(id.takeLast(2).uppercase(), color = Color.White, style = Heading, fontSize = 16.sp)
+        if (name.isNotEmpty()) {
+            Text(
+                name,
+                Modifier.weight(1f, fill = false),
+                color = Ink,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            Modifier.size(38.dp).background(Ink, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (name.isEmpty()) {
+                Icon(painterResource(R.drawable.me), null, tint = Color.White)
+            } else {
+                val initial =
+                    remember(name) {
+                        val iterator = java.text.BreakIterator.getCharacterInstance()
+                        iterator.setText(name)
+                        name.substring(0, iterator.next())
+                    }
+                Text(initial, color = Color.White, style = Heading, fontSize = 16.sp)
+            }
         }
     }
 }

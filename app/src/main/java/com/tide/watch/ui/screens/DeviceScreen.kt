@@ -34,15 +34,16 @@ internal fun DeviceScreen(model: DemoModel) {
     }
     val capacity = remember(revision) { battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) }
     val ignored = remember(revision) { power.isIgnoringBatteryOptimizations(context.packageName) }
-    val id = lastAccount()
+    val nickname = lastAccount()
     TideCard {
-        TideRow("最近识别的小红书号", id.ifEmpty { "未识别" })
+        Text("小红书昵称", color = Ink2, fontSize = 12.sp)
+        Text(nickname.ifEmpty { "未识别" }, style = Heading, fontSize = 21.sp)
         Text("开启潮汐无障碍服务后，打开小红书「我」并停留几秒。切换账号后再次打开此页即可更新。仅保存在本机。", color = Ink2, fontSize = 12.sp)
-        if (id.isNotEmpty()) {
+        if (nickname.isNotEmpty()) {
             TextButton(onClick = {
                 val profile = com.tide.watch.service.OwnProfile
                 profile.preferences(context).edit().remove(profile.KEY).apply()
-            }) { Text("清除本机记录") }
+            }) { Text("清除昵称") }
         }
     }
     TideCard {

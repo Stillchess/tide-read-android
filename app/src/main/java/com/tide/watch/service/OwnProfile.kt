@@ -15,7 +15,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal object OwnProfile {
-    const val KEY = "last_profile"
+    const val KEY = "profile_nickname"
+    const val LEGACY_ID = "last_profile"
 
     fun preferences(context: Context) = context.getSharedPreferences("local_account", Context.MODE_PRIVATE)
 
@@ -72,12 +73,14 @@ internal class ProfileObserver(private val service: AccessibilityService, privat
             scope.launch(Dispatchers.IO) {
                 delay(maxOf(SETTLE, lastProbe + COOLDOWN - SystemClock.elapsedRealtime()))
                 lastProbe = SystemClock.elapsedRealtime()
-                val id =
+                val nickname =
                     runCatching { read() }.onFailure {
                         if (debug) Log.d("TideProfile", it.javaClass.simpleName)
                     }.getOrNull() ?: return@launch
                 val prefs = OwnProfile.preferences(service)
-                if (prefs.getString(OwnProfile.KEY, null) != id) prefs.edit().putString(OwnProfile.KEY, id).apply()
+                if (prefs.getString(OwnProfile.KEY, null) != nickname || prefs.contains(OwnProfile.LEGACY_ID)) {
+                    prefs.edit().remove(OwnProfile.LEGACY_ID).putString(OwnProfile.KEY, nickname).apply()
+                }
             }
     }
 
@@ -88,7 +91,8 @@ internal class ProfileObserver(private val service: AccessibilityService, privat
         val root = window?.root ?: service.rootInActiveWindow ?: return null
         if (root.packageName?.toString() != PageRecognizer.TARGET) return null
         val queue = ArrayDeque<AccessibilityNodeInfo>()
-        val labels = mutableListOf<String>()
+        val fields = mutableListOf<ProfileLabel>()
+        val rect = android.graphics.Rect()
         queue.add(root)
         var count = 0
         while (queue.isNotEmpty() && count < MAX_NODES) {
@@ -96,25 +100,24 @@ internal class ProfileObserver(private val service: AccessibilityService, privat
             count++
             if (node.isVisibleToUser && !node.isEditable && !node.isPassword) {
                 val parts = listOfNotNull(node.text, node.contentDescription).map { it.toString().trim() }
-                parts.filter { it.isNotBlank() }.forEach { labels.add(it) }
+                node.getBoundsInScreen(rect)
+                val named = node.viewIdResourceName.orEmpty().contains("name", ignoreCase = true)
+                parts.filter { it.isNotBlank() }.distinct().forEach {
+                    fields.add(ProfileLabel(it, rect.left, rect.top, rect.bottom, named))
+                }
             }
             repeat(minOf(node.childCount, MAX_NODES - queue.size)) {
                 node.getChild(it)?.let(queue::add)
             }
         }
-        val id = OwnProfile.identify(labels)
+        val id = OwnProfile.identify(fields.map { it.text }) ?: return null
+        val name = ProfileName.find(fields, id)
         if (debug) {
-            val edit = labels.any(OwnProfile::isEditor)
-            val number = labels.count(OwnProfile::hasNumber)
-            val split = labels.any { it.trimEnd('：', ':', ' ') == "小红书号" }
-            val profile = labels.any { it.startsWith("编辑") }
-            val me = labels.any { it.startsWith("我") }
-            val tabs = labels.any { it.startsWith("首页") || it.startsWith("消息") }
-            Log.d("TideProfile", "profile=$profile split=$split me=$me tabs=$tabs")
-            val stats = labels.any { "粉丝" in it || "获赞" in it }
-            Log.d("TideProfile", "nodes=$count edit=$edit number=$number stats=$stats match=${id != null}")
+            val anchor = fields.firstOrNull { "小红书号" in it.text }
+            val named = fields.count { it.nameField }
+            Log.d("TideProfile", "owner=true anchor=${anchor != null} named=$named nickname=${name != null}")
         }
-        return id
+        return name.orEmpty()
     }
 
     private companion object {

@@ -6,6 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,35 +44,25 @@ internal fun TrackPicker(
     }
     if (dropdown) {
         var manage by rememberSaveable { mutableStateOf(false) }
-        TrackMenu(selected, tracks, ::choose) { manage = !manage }
+        ChoiceMenu("当前赛道", "赛道", selected, tracks, ::choose) { manage = !manage }
         if (!manage) return
         TextButton(onClick = { manage = false }) { Text("收起赛道管理") }
+    } else if (tracks.size > DIRECT_LIMIT) {
+        ChoiceMenu("当前赛道", "赛道", selected, tracks, ::choose)
     } else {
-        TideRow("当前赛道", "已选 · $selected")
-        FlowRow {
+        Text("当前赛道", color = Ink)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             tracks.forEach { item -> TideChip(item, selected == item) { choose(item) } }
         }
     }
-    OutlinedTextField(
-        value = draft,
-        onValueChange = { draft = it },
-        singleLine = true,
-        label = { Text("新增赛道") },
-    )
-    TideButton("添加并切换", kind = Kind.GHOST, enabled = draft.isNotBlank()) {
+    EntryRow("新增赛道", draft, { draft = it }, "添加并切换") {
         val name = draft.trim()
         tracks = (tracks + name).distinct()
         preferences.edit().putStringSet("tracks", tracks.toSet()).apply()
         choose(name)
         draft = ""
     }
-    OutlinedTextField(
-        value = keyword,
-        onValueChange = { keyword = it },
-        singleLine = true,
-        label = { Text("搜索词，用逗号分隔") },
-    )
-    TideButton("加入当前赛道", kind = Kind.GHOST, enabled = keyword.isNotBlank()) {
+    EntryRow("搜索词，逗号分隔", keyword, { keyword = it }, "加入当前赛道") {
         val words =
             keyword.split(
                 '，',
@@ -84,58 +75,91 @@ internal fun TrackPicker(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TrackMenu(
+private fun ChoiceMenu(
+    label: String,
+    kind: String,
     selected: String,
     tracks: List<String>,
     choose: (String) -> Unit,
-    manage: () -> Unit,
+    manage: (() -> Unit)? = null,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val search = tracks.size > DIRECT_LIMIT
+    if (expanded && search) {
+        SearchChoices(
+            kind,
+            tracks,
+            selected,
+            { expanded = false },
+            choose,
+            manage,
+        )
+    }
     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
         OutlinedTextField(
             value = selected,
             onValueChange = {},
             readOnly = true,
             singleLine = true,
-            label = { Text("当前赛道") },
+            label = { Text(label) },
             modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
             shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Line),
+            colors = tideFieldColors(),
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
         )
-        ExposedDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            shape = RoundedCornerShape(14.dp),
-            containerColor = androidx.compose.ui.graphics.Color.White,
-        ) {
-            tracks.forEach { track ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            track,
-                            color = if (track == selected) Crimson else Ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    trailingIcon = {
-                        if (track == selected) Icon(painterResource(R.drawable.track_check), "已选", tint = Crimson)
-                    },
-                    onClick = {
-                        expanded = false
-                        choose(track)
-                    },
-                )
+        if (!search) {
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                shape = RoundedCornerShape(14.dp),
+                containerColor = androidx.compose.ui.graphics.Color.White,
+            ) {
+                tracks.forEach { track ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                track,
+                                color = if (track == selected) Crimson else Ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        trailingIcon = {
+                            if (track == selected) Icon(painterResource(R.drawable.track_check), "已选", tint = Crimson)
+                        },
+                        onClick = {
+                            expanded = false
+                            choose(track)
+                        },
+                    )
+                }
+                if (manage != null) {
+                    HorizontalDivider(color = Line)
+                    DropdownMenuItem(
+                        text = { Text("管理赛道与搜索词", color = Teal) },
+                        onClick = {
+                            expanded = false
+                            manage()
+                        },
+                    )
+                }
             }
-            HorizontalDivider(color = Line)
-            DropdownMenuItem(
-                text = { Text("管理赛道与搜索词", color = Teal) },
-                onClick = {
-                    expanded = false
-                    manage()
-                },
-            )
         }
+    }
+}
+
+@Composable
+internal fun KeywordPicker(
+    terms: List<String>,
+    term: String,
+    select: (Int) -> Unit,
+) {
+    if (terms.size > 1) {
+        ChoiceMenu("本次搜索", "关键词", term, terms, { select(terms.indexOf(it)) })
+        if (terms.size <= DIRECT_LIMIT) {
+            TextButton(onClick = { select((terms.indexOf(term) + 1) % terms.size) }) { Text("换个关键词") }
+        }
+    } else {
+        TideRow("本次搜索", term.ifEmpty { "词库为空" })
     }
 }

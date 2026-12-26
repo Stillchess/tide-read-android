@@ -59,18 +59,74 @@ class ControlsTest {
     }
 
     @Test
+    fun seventhKeywordEnablesSearchAndSelection() {
+        val terms = List(7) { "搜索词$it" }
+        var result = -1
+        compose.setContent {
+            TideTheme { com.tide.watch.ui.screens.KeywordPicker(terms, terms.first()) { result = it } }
+        }
+        compose.onNodeWithText("本次搜索").performClick()
+        compose.onNodeWithText("搜索关键词").performTextInput("没有")
+        compose.onNodeWithText("没有匹配的关键词").assertExists()
+        compose.onNodeWithText("清空").performClick()
+        compose.onNodeWithText("搜索关键词").performTextInput("6")
+        compose.onNodeWithText("搜索词6").performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals(6, result) }
+        compose.onNodeWithText("搜索关键词").assertDoesNotExist()
+    }
+
+    @Test
+    fun sixKeywordsKeepShortcuts() {
+        val terms = List(6) { "关键词$it" }
+        var result = -1
+        compose.setContent {
+            TideTheme {
+                androidx.compose.foundation.layout.Column {
+                    com.tide.watch.ui.screens.KeywordPicker(terms, terms.last()) { result = it }
+                }
+            }
+        }
+        compose.onNodeWithText("换个关键词").performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals(0, result) }
+        compose.onNodeWithText("本次搜索").performClick()
+        compose.onNodeWithText("搜索关键词").assertDoesNotExist()
+        compose.onNodeWithText("关键词2").performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals(2, result) }
+    }
+
+    @Test
+    fun searchManyTracks() {
+        val model = DemoModel()
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val names = (1..45).map { "超长赛道名称测试$it" }.toSet()
+        app.getSharedPreferences("track_words", 0).edit().putStringSet("tracks", names).apply()
+        compose.setContent {
+            TideTheme {
+                androidx.compose.foundation.layout.Column {
+                    com.tide.watch.ui.screens.TrackPicker(model, model.content.track) {}
+                }
+            }
+        }
+        compose.onNodeWithText("当前赛道").performClick()
+        compose.onNodeWithText("搜索赛道").performTextInput("45")
+        compose.onNodeWithText("超长赛道名称测试45").performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals("超长赛道名称测试45", model.content.track) }
+    }
+
+    @Test
     fun accountFollowsLocalChanges() {
         val app = org.robolectric.RuntimeEnvironment.getApplication()
         val account = com.tide.watch.service.OwnProfile
         val prefs = account.preferences(app)
         compose.setContent { TideTheme { com.tide.watch.ui.screens.AccountBadge {} } }
         compose.onNodeWithText("达").assertDoesNotExist()
-        compose.runOnIdle { prefs.edit().putString(account.KEY, "tide01").apply() }
-        compose.onNodeWithText("01").assertExists()
-        compose.runOnIdle { prefs.edit().putString(account.KEY, "tide98").apply() }
-        compose.onNodeWithText("98").assertExists()
+        compose.runOnIdle { prefs.edit().putString(account.KEY, "潮汐笔记").apply() }
+        compose.onNodeWithText("潮汐笔记").assertExists()
+        compose.onNodeWithText("潮").assertExists()
+        compose.runOnIdle { prefs.edit().putString(account.KEY, "晴天").apply() }
+        compose.onNodeWithText("晴天").assertExists()
         compose.runOnIdle { prefs.edit().remove(account.KEY).apply() }
-        compose.onNodeWithText("98").assertDoesNotExist()
+        compose.onNodeWithText("晴天").assertDoesNotExist()
     }
 
     @Test

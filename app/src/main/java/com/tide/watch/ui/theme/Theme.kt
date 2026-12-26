@@ -35,6 +35,6 @@ internal fun TideTheme(content: @Composable () -> Unit) {
                 onBackground = Ink,
                 outline = Line,
             ),
-        content = content,
+        content = { com.tide.watch.ui.lumo.TideLumo(isDarkTheme = false, content = content) },
     )
 }

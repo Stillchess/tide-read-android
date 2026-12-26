@@ -6,6 +6,24 @@ import org.junit.Test
 
 class OwnProfileTest {
     @Test
+    fun nicknameUsesProfileHeaderAndRejectsAmbiguousLabels() {
+        val anchor = ProfileLabel("小红书号：id01", 120, 200, 230)
+        val header =
+            listOf(
+                anchor,
+                ProfileLabel("编辑资料", 120, 160, 194),
+                ProfileLabel("id01", 120, 155, 187),
+                ProfileLabel("其他作者", 500, 150, 190, true),
+                ProfileLabel("个人简介", 120, 250, 280),
+            )
+        assertNull(ProfileName.find(header, "id01"))
+        val named = header + ProfileLabel("晴天 ☀️", 124, 130, 181, true)
+        assertEquals("晴天 ☀️", ProfileName.find(named, "id01"))
+        assertNull(ProfileName.find(named + ProfileLabel("重叠文字", 120, 130, 181, true), "id01"))
+        assertNull(ProfileName.find(named - anchor, "id01"))
+    }
+
+    @Test
     fun acceptsOnlyOwnUnambiguousId() {
         val own = listOf("编辑资料", "102 粉丝")
         assertEquals("Tide_123", OwnProfile.identify(own + "小红书号：Tide_123"))

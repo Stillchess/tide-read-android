@@ -2,12 +2,14 @@ package com.tide.watch.ui.screens
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
 import com.tide.watch.ui.components.*
@@ -35,9 +37,12 @@ internal fun ToggleRow(
     checked: Boolean,
     set: (Boolean) -> Unit,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.toggleable(checked, role = Role.Switch, onValueChange = set),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(label, Modifier.weight(1f), fontSize = 14.sp)
-        TideToggle(checked, onChange = set)
+        TideToggle(checked, onChange = null)
     }
 }
 
@@ -60,8 +65,9 @@ internal fun ContentScreen(
     TideCard {
         TideRow("关键词", "管理词库", words)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            model.library.words.forEach { TideChip(it, false, words) }
-            TideChip("＋ 添加", true, words)
+            model.library.words.take(DIRECT_LIMIT).forEach { TideChip(it, false, words) }
+            if (model.library.words.size > DIRECT_LIMIT) TideChip("查看全部", true, words)
+            if (model.library.words.size <= DIRECT_LIMIT) TideChip("＋ 添加", true, words)
         }
         Text("${model.library.words.size} 个搜索词", color = Ink2, fontSize = 11.sp)
     }

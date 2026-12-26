@@ -26,7 +26,17 @@ internal fun WordsScreen(
     val stats = remember(entries) { entries.associateBy { it.word } }
     val active by com.tide.watch.service.WatchService.activeWord.collectAsState()
     EditorHeader("关键词库", back, "＋ 添加") { editing = Editing(false) }
-    model.library.words.forEach { item ->
+    val words = model.library.words
+    var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val matches =
+        if (words.size > DIRECT_LIMIT) {
+            SearchInput("搜索关键词", filter) { filter = it }
+            words.filter { it.contains(filter.trim(), ignoreCase = true) }
+        } else {
+            words
+        }
+    if (matches.isEmpty()) TideEmpty(if (words.isEmpty()) "暂无关键词" else "没有匹配的关键词")
+    matches.forEach { item ->
         WordCard(item, stats[item], active == item) { editing = Editing(false, item) }
     }
     TideCard {
@@ -58,14 +68,24 @@ private fun WordDialog(
     }
     AlertDialog(
         onDismissRequest = close,
+        containerColor = Color.White,
         title = { Text(if (target.exclude) "排除词" else "关键词") },
         text = {
             OutlinedTextField(
                 input,
                 { input = it },
                 singleLine = true,
+                label = { Text(if (target.exclude) "排除词内容" else "关键词内容") },
+                colors = tideFieldColors(),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
                 isError = duplicate,
-                supportingText = { if (duplicate) Text("该词已在词库或排除词中") },
+                supportingText =
+                    if (duplicate) {
+                        { Text("该词已在词库或排除词中") }
+                    } else {
+                        null
+                    },
             )
         },
         confirmButton = {

@@ -1,15 +1,24 @@
 package com.tide.watch.ui.components
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import com.tide.watch.ui.lumo.components.ButtonVariant
 import com.tide.watch.ui.theme.*
+import com.tide.watch.ui.lumo.components.Button as LumoButton
+import com.tide.watch.ui.lumo.components.card.Card as LumoCard
 
 internal enum class Kind { PRIMARY, GHOST, DARK, DANGER }
 
@@ -27,7 +36,7 @@ internal fun TideCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, Line)) {
+    LumoCard(modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, Line)) {
         Column(
             Modifier.padding(horizontal = 16.dp, vertical = 15.dp),
             verticalArrangement = Arrangement.spacedBy(Gap),
@@ -45,28 +54,20 @@ internal fun TideButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val (bg, fg) =
+    val variant =
         when (kind) {
-            Kind.PRIMARY -> Crimson to Color.White
-            Kind.DARK -> Ink to Color.White
-            Kind.GHOST -> Color.White to Ink
-            Kind.DANGER -> Color.Transparent to Crimson
+            Kind.PRIMARY -> ButtonVariant.Primary
+            Kind.DARK -> ButtonVariant.Secondary
+            Kind.GHOST -> ButtonVariant.SecondaryOutlined
+            Kind.DANGER -> ButtonVariant.DestructiveOutlined
         }
-    Button(
-        onClick,
-        modifier.fillMaxWidth().heightIn(min = if (small) 40.dp else 50.dp),
-        enabled,
-        shape = RoundedCornerShape(if (small) 12.dp else 16.dp),
-        border =
-            when (kind) {
-                Kind.DANGER -> BorderStroke(1.5.dp, Crimson)
-                Kind.GHOST -> BorderStroke(1.dp, Line)
-                else -> null
-            },
-        colors = ButtonDefaults.buttonColors(containerColor = bg, contentColor = fg),
-    ) {
-        Text(label, fontSize = if (small) 13.sp else 15.sp, fontWeight = FontWeight.SemiBold)
-    }
+    LumoButton(
+        modifier = modifier.fillMaxWidth().heightIn(min = if (small) 44.dp else 50.dp),
+        text = label,
+        variant = variant,
+        enabled = enabled,
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -87,9 +88,21 @@ internal fun TidePill(
 internal fun TideToggle(
     checked: Boolean,
     locked: Boolean = false,
-    onChange: (Boolean) -> Unit,
+    onChange: ((Boolean) -> Unit)?,
 ) {
-    Switch(checked, onChange, enabled = !locked, colors = SwitchDefaults.colors(checkedTrackColor = Teal))
+    Switch(
+        checked,
+        onChange,
+        enabled = !locked,
+        colors =
+            SwitchDefaults.colors(
+                checkedTrackColor = Teal, checkedThumbColor = Color.White, checkedBorderColor = Teal,
+                uncheckedTrackColor = Color(0xFFE6EBEE), uncheckedThumbColor = Ink2, uncheckedBorderColor = Ink2,
+                disabledCheckedTrackColor = Color(0xFF93B9B3), disabledCheckedThumbColor = Color.White,
+                disabledUncheckedTrackColor = Paper, disabledUncheckedBorderColor = Ink3,
+                disabledUncheckedThumbColor = Ink3,
+            ),
+    )
 }
 
 @Composable
@@ -107,23 +120,47 @@ internal fun TideSegmented(
     index: Int,
     select: (Int) -> Unit,
 ) {
-    Row(Modifier.background(Line, RoundedCornerShape(14.dp)).padding(4.dp)) {
-        labels.forEachIndexed { i, label ->
-            Box(
-                Modifier.weight(
-                    1f,
-                ).clip(
-                    RoundedCornerShape(10.dp),
-                ).background(if (i == index) Color.White else Color.Transparent).clickable {
-                    select(i)
-                }.padding(10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(label, color = if (i == index) Crimson else Ink2, fontSize = 14.sp)
+    BoxWithConstraints(Modifier.fillMaxWidth().background(Line, RoundedCornerShape(14.dp)).padding(4.dp)) {
+        val width = ((labels.maxOfOrNull { it.length } ?: 0) * 14 * LocalDensity.current.fontScale + 16).dp
+        val scroll = width * labels.size > maxWidth
+        val position = rememberScrollState()
+        Row(
+            Modifier.selectableGroup().then(
+                if (scroll) Modifier.horizontalScroll(position) else Modifier.fillMaxWidth(),
+            ),
+        ) {
+            labels.forEachIndexed { i, label ->
+                val active = i == index
+                val request = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+                LaunchedEffect(active, scroll) {
+                    if (active && scroll) {
+                        withFrameNanos { }
+                        request.bringIntoView()
+                    }
+                }
+                Box(
+                    (if (scroll) Modifier else Modifier.weight(1f))
+                        .bringIntoViewRequester(request)
+                        .heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+                        .background(if (active) Color.White else Color.Transparent)
+                        .selectable(active, role = Role.Tab) { select(i) }.padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, color = if (active) Crimson else Ink2, fontSize = 14.sp, maxLines = 1)
+                }
             }
         }
     }
 }
+
+@Composable
+internal fun tideFieldColors() =
+    OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = Teal, focusedLabelColor = Teal, cursorColor = Teal,
+        unfocusedBorderColor = Color(0xFF74838D), unfocusedLabelColor = Ink2,
+        focusedContainerColor = Color.White, unfocusedContainerColor = Color.White,
+        errorBorderColor = Crimson, errorLabelColor = Crimson, errorSupportingTextColor = Crimson,
+    )
 
 @Composable
 internal fun TideChip(
@@ -133,11 +170,13 @@ internal fun TideChip(
 ) {
     Text(
         label,
-        Modifier.clip(
+        Modifier.heightIn(min = 40.dp).clip(
             CircleShape,
-        ).background(if (selected) Crimson2 else Paper).clickable(onClick = choose).padding(12.dp, 7.dp),
+        ).background(if (selected) Crimson2 else Paper).clickable(onClick = choose).padding(12.dp, 10.dp),
         if (selected) Crimson else Ink2,
         13.sp,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -150,11 +189,18 @@ internal fun TideRow(
     Row(
         Modifier.fillMaxWidth().then(
             if (open == null) Modifier else Modifier.clickable(onClick = open),
-        ).heightIn(min = 36.dp),
+        ).heightIn(min = if (open == null) 36.dp else 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, Modifier.weight(1f), Ink, 14.sp, fontWeight = FontWeight.Medium)
-        Text(value, color = Ink2, fontSize = 13.sp)
+        Text(
+            value,
+            Modifier.widthIn(max = 176.dp),
+            color = Ink2,
+            fontSize = 13.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (open != null) Text("  ›", color = Ink3, fontSize = 20.sp)
     }
 }
