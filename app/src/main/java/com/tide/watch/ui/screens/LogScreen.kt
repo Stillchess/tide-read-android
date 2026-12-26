@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
@@ -37,7 +39,7 @@ internal fun LogScreen(model: DemoModel = DemoModel()) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     Column(Modifier.padding(horizontal = Gutter), verticalArrangement = Arrangement.spacedBy(Gap)) {
-        Text("本机记录", fontSize = 13.sp, color = Ink2)
+        Text("本机记录", fontSize = 12.sp, color = Ink2)
         TideSegmented(filters, state.filter) {
             state = LogUiState(it)
             scope.launch { list.scrollToItem(0) }
@@ -45,17 +47,38 @@ internal fun LogScreen(model: DemoModel = DemoModel()) {
         ExportLogs(rows, clock) { state = state.copy(status = it) }
         Text(state.status.ifBlank { "日志保留 30 天 · 仅本机存储" }, color = Ink2, fontSize = 12.sp)
     }
-    LazyColumn(
-        state = list,
-        contentPadding = PaddingValues(Gutter),
-        verticalArrangement = Arrangement.spacedBy(Gap),
+    Surface(
+        modifier = Modifier.padding(horizontal = Gutter, vertical = Gap),
+        color = Color.White,
+        shape = RoundedCornerShape(18.dp),
     ) {
-        if (rows.isEmpty()) item { TideEmpty("暂无记录") }
-        items(rows, key = { it.id }) { row ->
-            val time = remember(row.time, clock) { clock.format(Instant.ofEpochMilli(row.time)) }
-            TideCard {
-                TideRow(time, row.kind)
-                Text(row.detail(), color = Ink, fontSize = 13.sp)
+        LazyColumn(
+            state = list,
+            contentPadding = PaddingValues(horizontal = 16.dp),
+        ) {
+            if (rows.isEmpty()) item { TideEmpty("暂无记录") }
+            items(rows, key = { it.id }) { row ->
+                val time = remember(row.time, clock) { clock.format(Instant.ofEpochMilli(row.time)) }
+                Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(time, style = CodeStyle, color = Ink2)
+                        TidePill(
+                            row.kind,
+                            when (row.kind) {
+                                "图文" -> Tone.INFO
+                                "异常" -> Tone.RED
+                                "恢复" -> Tone.OK
+                                else -> Tone.OFF
+                            },
+                        )
+                    }
+                    Text(row.detail(), color = Ink, fontSize = 13.sp)
+                }
+                HorizontalDivider(color = Line)
             }
         }
     }
@@ -91,7 +114,7 @@ private fun ExportLogs(
                 }
             }
         }
-    TideButton("导出 CSV", kind = Kind.GHOST, enabled = rows.isNotEmpty()) { export.launch("TIDE-log.csv") }
+    TideButton("导出 CSV", kind = Kind.GHOST, small = true, enabled = rows.isNotEmpty()) { export.launch("TIDE-log.csv") }
 }
 
 @Preview(showBackground = true)

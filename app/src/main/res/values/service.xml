@@ -1,3 +1,3 @@
 <resources>
-    <string name="watch_description">仅在你启动检查后读取小红书当前页面的控件，识别推荐页并上滑，最多十次。切换应用或遇到验证时停止。页面文字不写入日志。</string>
+    <string name="watch_description">开启后可在小红书「我」页面识别本人的小红书号，仅保存在本机。启动任务后读取页面控件，按设置浏览和翻页，遇到验证时暂停。</string>
 </resources>

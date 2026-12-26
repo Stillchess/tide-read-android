@@ -31,6 +31,9 @@ internal object ConfigCodec : Serializer<WatchConfig> {
         return with(data) {
             WatchConfig(
                 track = optString("track", defaultValue.track),
+                limits = optBoolean("limits", false),
+                dailyHours = optInt("dailyHours", defaultValue.dailyHours).coerceIn(1, 8),
+                hourlyMinutes = optInt("hourlyMinutes", defaultValue.hourlyMinutes).coerceIn(10, 60),
                 pace = optString("pace", defaultValue.pace),
                 videoStayMinSec = optInt("min", defaultValue.videoStayMinSec),
                 videoStayMaxSec = optInt("max", defaultValue.videoStayMaxSec),
@@ -56,6 +59,7 @@ internal object ConfigCodec : Serializer<WatchConfig> {
         val data =
             JSONObject()
                 .put("track", t.track)
+                .put("limits", t.limits).put("dailyHours", t.dailyHours).put("hourlyMinutes", t.hourlyMinutes)
                 .put("pace", t.pace)
                 .put("min", t.videoStayMinSec)
                 .put("max", t.videoStayMaxSec)
@@ -137,8 +141,27 @@ internal interface TideDao {
     @Query("UPDATE TaskEntity SET ended=:now, state='运行中断' WHERE demo=0 AND ended IS NULL")
     suspend fun closeInterrupted(now: Long)
 
-    @Query("SELECT * FROM KeywordEntity ORDER BY position")
+    @Query("SELECT * FROM KeywordEntity WHERE position>=0 ORDER BY position")
     suspend fun keywords(): List<KeywordEntity>
+
+    @Query("SELECT * FROM KeywordEntity WHERE excluded=0 AND position>=0 ORDER BY position")
+    fun observeWords(): Flow<List<KeywordEntity>>
+
+    @Query(
+        """UPDATE KeywordEntity SET
+           meanSeconds=(meanSeconds*seen+:seconds)/(seen+1),
+           videoRatio=(videoRatio*seen+:video)/(seen+1),
+           seen=seen+1
+           WHERE word=:term AND excluded=0 AND position>=0 AND trim(word)!=''""",
+    )
+    suspend fun completeWord(
+        term: String,
+        seconds: Double,
+        video: Double,
+    )
+
+    @Query("SELECT * FROM KeywordEntity")
+    suspend fun allWords(): List<KeywordEntity>
 
     @Query("DELETE FROM KeywordEntity")
     suspend fun clearWords()
@@ -230,15 +253,22 @@ internal class LocalRepository(val db: TideDatabase) {
     suspend fun words(
         words: List<String>,
         excluded: List<String>,
+        switching: Boolean = false,
     ) = db.withTransaction {
-        val previous = dao.keywords().associateBy { it.word }
+        val previous = dao.allWords().associateBy { it.word }
         val rows =
             (words + excluded).mapIndexed { i, word ->
                 val old = previous[word] ?: KeywordEntity(word, false, i)
                 old.copy(position = i, excluded = i >= words.size)
             }
+        // Preserve metrics for other tracks, but discard a word explicitly deleted from the active library.
+        val active = rows.mapTo(mutableSetOf()) { it.word }
+        val archived =
+            previous.values.filter {
+                it.seen > 0 && it.word !in active && (switching || it.position < 0)
+            }.map { it.copy(position = -1) }
         dao.clearWords()
-        dao.insertWords(rows)
+        dao.insertWords(rows + archived)
     }
 
     suspend fun initialize(

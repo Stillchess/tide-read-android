@@ -44,18 +44,22 @@ internal data class CheckStatus(
 
 internal class WatchService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val profileObserver = ProfileObserver(this, scope)
     private var job: Job? = null
     private val dao by lazy { (application as TideApp).storage.repository.dao }
     private val controls by lazy { FloatingControls(this, ::togglePause, ::stopActive, ::outsideTouch, ::returnHome) }
+    private var dailyHours = 0
     private var beforeToday = 0L
     private var ticker: Job? = null
+    private var usage: ViewingUsage? = null
 
     private fun render(
         message: String,
         done: Boolean = false,
     ) {
         val seconds = actual(message).watchSeconds
-        val state = PanelState(message, seconds, beforeToday + seconds, paused, done)
+        val state = PanelState(message, seconds, beforeToday + seconds, paused, done, dailyHours)
+        wordFlow.value = if (done) "" else reader.searchTerm
         panelFlow.value = state
         controls.update(state)
     }
@@ -164,18 +168,19 @@ internal class WatchService : AccessibilityService() {
     private var measuredMs = 0L
     private var activeSince = 0L
 
+    private fun watchedMs() = measuredMs + if (activeSince == 0L) 0L else SystemClock.elapsedRealtime() - activeSince
+
     private fun actual(
         reason: String,
         ended: Long? = null,
     ): TaskEntity {
-        val delta = if (activeSince == 0L) 0L else SystemClock.elapsedRealtime() - activeSince
         return TaskEntity(
             id = session,
             started = session,
             state = reason,
             ended = ended,
             demo = false,
-            watchSeconds = TimeUnit.MILLISECONDS.toSeconds(measuredMs + delta),
+            watchSeconds = TimeUnit.MILLISECONDS.toSeconds(watchedMs()),
             swipes = count,
         )
     }
@@ -187,6 +192,7 @@ internal class WatchService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        profileObserver.schedule()
         statusFlow.value = CheckStatus(true, false, "服务已连接")
     }
 
@@ -203,7 +209,9 @@ internal class WatchService : AccessibilityService() {
                 trace("noteActivityWindow=$noteActivityWindow")
             }
         }
-        if (event == null || !statusFlow.value.running) return
+        if (event == null) return
+        if (!statusFlow.value.running || paused) profileObserver.observe(event)
+        if (!statusFlow.value.running) return
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_END) {
             takeover.up(event.eventTime)
         }
@@ -254,6 +262,7 @@ internal class WatchService : AccessibilityService() {
         paused = false
         scrollStart = 0L
         count = 0
+        dailyHours = if (config.limits) config.dailyHours else 0
         beforeToday = 0L
         activeSince = 0L
         measuredMs = 0L
@@ -262,6 +271,7 @@ internal class WatchService : AccessibilityService() {
         Log.i("TideCheck", "overlayAttached=$shown")
         if (!shown) {
             statusFlow.value = CheckStatus(true, false, "悬浮窗启动失败，请重新连接服务")
+            wordFlow.value = ""
             android.widget.Toast.makeText(this, "悬浮窗启动失败", android.widget.Toast.LENGTH_LONG).show()
             return
         }
@@ -290,10 +300,23 @@ internal class WatchService : AccessibilityService() {
 
     private suspend fun performCheck(config: WatchConfig) {
         beforeToday = previousWatchSeconds()
+        val meter = ViewingUsage(getSharedPreferences("viewing_usage", MODE_PRIVATE))
+        usage = meter
+        meter.sample(0L)
+        meter.limit(config)?.let {
+            finish(it)
+            return
+        }
         ticker =
             scope.launch {
                 while (statusFlow.value.running) {
+                    meter.sample(watchedMs())
+                    meter.limit(config)?.let {
+                        finish(it)
+                        return@launch
+                    }
                     checkResume()
+                    if (!statusFlow.value.running) return@launch
                     render(statusFlow.value.message)
                     delay(MILLIS.toLong())
                 }
@@ -503,6 +526,8 @@ internal class WatchService : AccessibilityService() {
                 stopStay()
             } else {
                 showProgress("浏览第 ${plan.completed + 1} 篇")
+                val termAtStart = reader.searchTerm
+                val initialMs = measuredMs
                 val result = if (resumeNote) trial.resumeDetail(first.id) else trial.run(first.id)
                 trace("result=$result paused=$paused rescan=$rescan completed=${plan.completed}")
                 if (paused || rescan) continue
@@ -565,6 +590,17 @@ internal class WatchService : AccessibilityService() {
                     continue
                 }
                 if (result == "单篇完成 · 已返回" || result == "已跳过并返回") retriedSearch = false
+                if (result == "单篇完成 · 已返回") {
+                    if (termAtStart.isNotBlank()) {
+                        dao.completeWord(
+                            termAtStart,
+                            (measuredMs - initialMs).coerceAtLeast(0L) / MILLIS.toDouble(),
+                            if (trial.completedType == "完成视频") 1.0 else 0.0,
+                        )
+                    }
+                    record("已浏览 ${plan.completed} 篇")
+                    record(trial.completedType)
+                }
                 val next = cycle.next(result)
                 if (next != null && serviceMayResume(strategy) && trialReady() &&
                     reader.read(false).reason == Reason.READY
@@ -577,10 +613,6 @@ internal class WatchService : AccessibilityService() {
                     record("已请求切换搜索词")
                     showProgress("切换搜索词")
                     delay(MILLIS.toLong())
-                }
-                if (result == "单篇完成 · 已返回") {
-                    record("已浏览 ${plan.completed} 篇")
-                    record(trial.completedType)
                 }
                 dao.saveTask(actual("已浏览 ${plan.completed} 篇"))
             }
@@ -635,6 +667,11 @@ internal class WatchService : AccessibilityService() {
         val result = "$reason · 已上滑 $count 次"
         statusFlow.value = CheckStatus(true, false, result)
         ticker?.cancel()
+        usage?.apply {
+            sample(watchedMs())
+            flush()
+        }
+        usage = null
         render(result, true)
         controls.result()
         job?.cancel()
@@ -801,6 +838,25 @@ internal class WatchService : AccessibilityService() {
         val status = statusFlow.asStateFlow()
         private val panelFlow = MutableStateFlow(PanelState())
         val panel = panelFlow.asStateFlow()
+        private val wordFlow = MutableStateFlow("")
+        val activeWord = wordFlow.asStateFlow()
+
+        fun pauseOrContinue() {
+            val service = instance ?: return
+            if (!status.value.running) return
+            if (service.paused) {
+                val opened =
+                    runCatching {
+                        val launch = service.packageManager.getLaunchIntentForPackage(PageRecognizer.TARGET)
+                        service.startActivity(requireNotNull(launch).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                if (opened.isFailure) {
+                    service.showProgress("请打开小红书后在悬浮窗继续")
+                    return
+                }
+            }
+            service.togglePause()
+        }
 
         fun homeVisible() {
             instance?.confirmHome()

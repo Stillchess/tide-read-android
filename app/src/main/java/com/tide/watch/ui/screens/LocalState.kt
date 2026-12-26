@@ -73,6 +73,9 @@ internal class LocalState(context: Context) {
                 config.autoPlayPause,
                 config.allImages,
                 config.fullVideo,
+                config.limits,
+                config.dailyHours,
+                config.hourlyMinutes,
             )
         model.settings = SettingsUiState(config.quiet, config.remoteKill)
         model.errors = ErrorsUiState(config.undo, config.screenshotOnError)
@@ -86,6 +89,9 @@ internal fun DemoModel.snapshot() =
     WatchConfig(
         track = content.track,
         pace = pace.mode,
+        limits = pace.limits,
+        dailyHours = pace.dailyHours,
+        hourlyMinutes = pace.hourlyMinutes,
         allImages = pace.allImages,
         fullVideo = pace.fullVideo,
         videoStayMinSec = pace.low.toInt(),

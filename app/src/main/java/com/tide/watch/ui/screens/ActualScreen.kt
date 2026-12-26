@@ -6,6 +6,8 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
 import com.tide.watch.data.ActionSummary
@@ -47,17 +49,24 @@ internal fun ActualScreen(
         Metrics(groups.flatten())
         Chart("每日浏览时长", groups.map { it.measured().seconds }, days.map { it.dayOfMonth.toString() })
     } else {
-        Text("今日概览", style = Heading)
-        Text("$today · 本机记录", color = Ink2, fontSize = 12.sp)
-        Summary(daily, open)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("今日概览", style = Heading)
+                Text("$today · 本机记录", color = Ink2, fontSize = 12.sp)
+            }
+            AccountBadge { open(Page.DEVICE) }
+        }
+        Summary(daily, model, open)
         val actions =
             remember(dao, today) {
                 dao?.realActions(today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
             }?.collectAsState(initial = ActionSummary())?.value ?: ActionSummary()
-        TideCard {
-            TideRow("完成阅读", "图文 ${actions.images} · 视频 ${actions.videos}")
-            TideRow("确认翻页", "${actions.pages} 次")
-            TideRow("重新识别", "${actions.recoveries} 次")
+        Surface(shape = RoundedCornerShape(18.dp), color = Teal2, border = BorderStroke(1.dp, Color(0xFFC6E2DA))) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                ActionLine("完成阅读", "图文 ${actions.images} · 视频 ${actions.videos}")
+                ActionLine("确认翻页", "${actions.pages} 次")
+                ActionLine("重新识别", "${actions.recoveries} 次")
+            }
         }
         Metrics(daily)
         Shortcuts(open, model)
@@ -89,18 +98,80 @@ private infix fun TaskEntity.inWindow(today: LocalDate): Boolean {
 private const val LOOKBACK = 6L
 
 @Composable
+private fun ActionLine(
+    label: String,
+    value: String,
+) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = Color(0xFF135A4E), fontSize = 13.sp)
+        Text(value, color = Teal, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+    }
+}
+
+@Composable
 private fun Summary(
     rows: List<TaskEntity>,
+    model: DemoModel,
     open: (Page) -> Unit,
 ) {
     val status by WatchService.status.collectAsState()
-    val used = rows.measured().seconds
+    val panel by WatchService.panel.collectAsState()
+    val used = if (status.running) panel.used else rows.measured().seconds
+    val phase =
+        when {
+            status.running && panel.paused -> "已暂停"
+            status.running -> "运行中"
+            rows.isEmpty() -> "今日未运行"
+            else -> "已结束"
+        }
     TideCard {
-        TideRow("浏览状态", if (status.running) status.message else rows.firstOrNull()?.state ?: "今日未运行")
-        Text(elapsed(used), style = Heading, fontSize = 40.sp)
-        Text("今日浏览时长 · 不限时长", fontSize = 12.sp, color = Ink2)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            TidePill(
+                phase,
+                when {
+                    !status.running -> Tone.OFF
+                    panel.paused -> Tone.WARN
+                    else -> Tone.RUN
+                },
+            )
+            Text(
+                if (status.running) status.message else "潮汐 · ${model.content.track}",
+                Modifier.weight(1f),
+                color = Ink2,
+                fontSize = 12.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            )
+        }
+        Text(elapsed(used), style = Heading, fontSize = 44.sp)
+        val limit =
+            if (status.running) {
+                panel.dailyHours
+            } else if (model.pace.limits) {
+                model.pace.dailyHours
+            } else {
+                0
+            }
+        val hint = if (limit > 0) "每日上限 $limit 小时" else "不限时长"
+        Text("今日浏览时长 · $hint", fontSize = 12.sp, color = Ink2)
+        if (limit > 0) {
+            LinearProgressIndicator(progress = {
+                (used / (limit * 3600f)).coerceIn(0f, 1f)
+            }, modifier = Modifier.fillMaxWidth(), color = Crimson, trackColor = Line)
+        }
         if (status.running) {
-            TideButton("结束任务", onClick = WatchService::stopCheck)
+            Row(horizontalArrangement = Arrangement.spacedBy(Gap)) {
+                TideButton(
+                    if (panel.paused) "继续" else "暂停",
+                    Modifier.weight(1f),
+                    kind = Kind.GHOST,
+                    onClick = WatchService::pauseOrContinue,
+                )
+                TideButton("结束本次", Modifier.weight(1f), kind = Kind.DARK, onClick = WatchService::stopCheck)
+            }
         } else {
             TideButton("开始任务") { open(Page.CHECK) }
         }
@@ -112,11 +183,11 @@ private fun Metrics(rows: List<TaskEntity>) {
     val measured = rows.measured()
     Row(horizontalArrangement = Arrangement.spacedBy(Gap)) {
         TideCard(Modifier.weight(1f)) { TideStat("滑动次数", measured.swipes.toString()) }
-        TideCard(Modifier.weight(1f)) { TideStat("平均每次滑动耗时", measured.average) }
+        TideCard(Modifier.weight(1f)) { TideStat("平均滑动耗时", measured.average) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(Gap)) {
-        TideCard(Modifier.weight(1f)) { TideStat("任务次数", measured.tasks.toString()) }
         TideCard(Modifier.weight(1f)) { TideStat("浏览时长", elapsed(measured.seconds)) }
+        TideCard(Modifier.weight(1f)) { TideStat("任务次数", measured.tasks.toString()) }
     }
 }
 

@@ -25,7 +25,12 @@ internal fun SettingsScreen(
     val status by com.tide.watch.service.WatchService.status.collectAsState()
     TideCard {
         Text("安全", fontWeight = FontWeight.Bold)
-        TideRow("浏览时长", "不限时长")
+        TideRow(
+            "浏览时长",
+            if (model.pace.limits) "每日 ${model.pace.dailyHours} 小时 · 每小时 ${model.pace.hourlyMinutes} 分钟" else "不限时长",
+        ) {
+            open(Page.PACE)
+        }
         ToggleRow("夜间静默 23:00–07:00", settings.quiet) { model.settings = settings.copy(quiet = it) }
         TideRow("权限与设备", "查看") { open(Page.DEVICE) }
     }

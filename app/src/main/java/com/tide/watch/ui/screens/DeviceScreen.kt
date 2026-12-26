@@ -22,8 +22,29 @@ internal fun DeviceScreen(model: DemoModel) {
     val status by com.tide.watch.service.WatchService.status.collectAsState()
     val power = context.getSystemService(android.os.PowerManager::class.java)
     val battery = context.getSystemService(android.os.BatteryManager::class.java)
-    val capacity = battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
-    val ignored = power.isIgnoringBatteryOptimizations(context.packageName)
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var revision by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycle) {
+        val observer =
+            androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) revision++
+            }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val capacity = remember(revision) { battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) }
+    val ignored = remember(revision) { power.isIgnoringBatteryOptimizations(context.packageName) }
+    val id = lastAccount()
+    TideCard {
+        TideRow("最近识别的小红书号", id.ifEmpty { "未识别" })
+        Text("开启潮汐无障碍服务后，打开小红书「我」并停留几秒。切换账号后再次打开此页即可更新。仅保存在本机。", color = Ink2, fontSize = 12.sp)
+        if (id.isNotEmpty()) {
+            TextButton(onClick = {
+                val profile = com.tide.watch.service.OwnProfile
+                profile.preferences(context).edit().remove(profile.KEY).apply()
+            }) { Text("清除本机记录") }
+        }
+    }
     TideCard {
         Text(device.name, style = Heading)
         Text("Android ${device.version}", color = Ink2)

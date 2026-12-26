@@ -71,9 +71,20 @@ private fun Frame(
         return
     }
     Scaffold(bottomBar = { if (page.tab.isNotEmpty()) TideBottomNav(page, open, model.pending) }) { padding ->
+        if (page == Page.CHECK || page == Page.SEARCH) {
+            Column(Modifier.padding(padding).fillMaxSize()) {
+                if (page == Page.SEARCH) {
+                    Box(Modifier.padding(horizontal = Gutter)) { TideTopBar(page.title, back) }
+                    SearchScreen(model)
+                } else {
+                    CheckScreen(model)
+                }
+            }
+            return@Scaffold
+        }
         if (page == Page.LOG) {
             Column(Modifier.padding(padding).fillMaxSize()) {
-                Box(Modifier.padding(horizontal = Gutter)) { TideTopBar(page.title, back) }
+                Spacer(Modifier.height(12.dp))
                 LogScreen(model)
             }
             return@Scaffold
@@ -99,10 +110,10 @@ private fun Frame(
                 Page.RUN -> Unit
                 Page.LOG -> Unit
                 Page.ALERT -> AlertScreen(model, open)
-                Page.CHECK -> CheckScreen(model)
+                Page.CHECK -> Unit
                 Page.DEVICE -> DeviceScreen(model)
                 Page.STATS -> ActualScreen(model, true, open)
-                Page.SEARCH -> SearchScreen(model)
+                Page.SEARCH -> Unit
                 Page.ERRORS -> ErrorsScreen(model)
             }
         }

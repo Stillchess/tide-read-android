@@ -18,6 +18,7 @@ internal data class PanelState(
     val used: Long = 0,
     val paused: Boolean = false,
     val done: Boolean = false,
+    val dailyHours: Int = 0,
 )
 
 @Suppress("MagicNumber")
@@ -53,8 +54,7 @@ internal class TidePanel(context: Context) : View(context) {
     private fun drawBall(c: Canvas) {
         c.translate(width / density / 2, height / density / 2)
         pen.style = Paint.Style.FILL
-        pen.color = red
-        pen.color = if (state.paused) 0xFFE2A53B.toInt() else red
+        pen.color = if (state.paused) 0xFFD4860E.toInt() else red
         c.drawCircle(0f, 0f, 23f, pen)
         pen.style = Paint.Style.STROKE
         pen.strokeWidth = 1.5f
@@ -117,7 +117,8 @@ internal class TidePanel(context: Context) : View(context) {
         c.label("当前", 16f, 67f, 13f, muted)
         c.label(state.message, 57f, 67f, 13f, mint)
         c.label("今日浏览", 16f, 90f, 11f, muted)
-        c.label("${elapsed(state.used)} · 不限时长", w - 16, 90f, 11f, muted, Paint.Align.RIGHT)
+        val limit = if (state.dailyHours > 0) "每日上限 ${state.dailyHours} 小时" else "不限时长"
+        c.label("${elapsed(state.used)} · $limit", w - 16, 90f, 11f, muted, Paint.Align.RIGHT)
         buttons(c, w)
     }
 

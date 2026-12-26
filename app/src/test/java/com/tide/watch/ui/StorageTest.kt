@@ -35,11 +35,63 @@ class StorageTest {
     @Test
     fun preferencesRoundTrip() {
         runBlocking {
-            val config = WatchConfig(track = "美食", pace = "温和", videoStayMinSec = 8, quiet = false)
+            val config =
+                WatchConfig(
+                    track = "美食",
+                    pace = "温和",
+                    limits = true,
+                    dailyHours = 2,
+                    hourlyMinutes = 35,
+                    videoStayMinSec = 8,
+                    quiet = false,
+                )
             val bytes = ByteArrayOutputStream()
             ConfigCodec.writeTo(config, bytes)
             assertEquals(config, ConfigCodec.readFrom(bytes.toByteArray().inputStream()))
         }
+    }
+
+    @Test
+    fun keywordStatsFollowCompletedNotes() =
+        runBlocking {
+            val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), TideDatabase::class.java).build()
+            useDatabase(db) {
+                val repo = LocalRepository(it)
+                repo.words(listOf("美食", "收纳"), listOf("广告"))
+                repo.dao.completeWord("美食", 8.0, 1.0)
+                repo.dao.completeWord("美食", 12.0, 0.0)
+                repo.dao.completeWord("广告", 9.0, 1.0)
+                repo.words(listOf("数码"), listOf("广告"), switching = true)
+                assertEquals("数码", repo.dao.observeWords().first().single().word)
+                repo.words(listOf("收纳", "美食"), listOf("广告"), switching = true)
+                val data = repo.dao.observeWords().first()
+                assertEquals(0, data.first().seen)
+                assertEquals(2, data.last().seen)
+                assertEquals(10.0, data.last().meanSeconds, 0.001)
+                assertEquals(0.5, data.last().videoRatio, 0.001)
+                assertEquals(0, repo.dao.keywords().last().seen)
+            }
+        }
+
+    @Test
+    fun viewingLimitsResetAndPersist() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("limits-test", 0)
+        val now = java.time.ZonedDateTime.parse("2026-01-02T12:00:00Z")
+        val config = WatchConfig(limits = true, dailyHours = 1, hourlyMinutes = 10)
+        val usage = com.tide.watch.service.ViewingUsage(prefs)
+        usage.sample(600000L, now)
+        assertEquals(null, usage.limit(WatchConfig()))
+        assertEquals("已达每小时观看上限", usage.limit(config))
+        usage.flush()
+        val restored = com.tide.watch.service.ViewingUsage(prefs)
+        restored.sample(0L, now)
+        assertEquals("已达每小时观看上限", restored.limit(config))
+        restored.sample(0L, now.plusHours(1))
+        assertEquals(null, restored.limit(config))
+        restored.sample(3000000L, now.plusHours(1))
+        assertEquals("已达每日观看上限", restored.limit(config))
+        restored.sample(3000000L, now.plusDays(1))
+        assertEquals(null, restored.limit(config))
     }
 
     @Test

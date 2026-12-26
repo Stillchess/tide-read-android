@@ -4,10 +4,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.tide.watch.navigation.TideNavigation
 import com.tide.watch.ui.screens.DemoModel
+import com.tide.watch.ui.screens.StartupScreen
 import com.tide.watch.ui.theme.TideTheme
 import dagger.hilt.android.AndroidEntryPoint
 
@@ -30,11 +34,18 @@ class MainActivity : ComponentActivity() {
         val model by viewModels<DemoModel>()
         setContent {
             TideTheme {
-                LaunchedEffect(model) { model.attach((application as TideApp).storage) }
+                var retry by remember { mutableIntStateOf(0) }
+                LaunchedEffect(model, retry) { model.attach((application as TideApp).storage) }
                 when {
-                    model.storageError -> Text("本机存储读写失败，请检查剩余空间并重新打开。")
+                    model.storageError ->
+                        StartupScreen(true) {
+                            model.storageError = false
+                            model.loaded = false
+                            model.local = null
+                            retry++
+                        }
                     model.loaded -> TideNavigation(model)
-                    else -> Text("正在加载本机数据…")
+                    else -> StartupScreen(false) {}
                 }
             }
         }

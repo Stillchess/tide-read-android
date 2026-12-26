@@ -26,6 +26,9 @@ internal data class PaceUiState(
     val auto: Boolean = true,
     val allImages: Boolean = true,
     val fullVideo: Boolean = true,
+    val limits: Boolean = false,
+    val dailyHours: Int = 4,
+    val hourlyMinutes: Int = 40,
 )
 
 internal enum class RunUiState(val label: String) { RUNNING("运行中"), PAUSED("已暂停"), ENDED("已结束") }
@@ -98,10 +101,20 @@ internal class DemoModel : ViewModel() {
     var library: WordsUiState
         get() = currentlibrary
         set(value) {
-            if (value == currentlibrary) return
-            currentlibrary = value
-            local?.let { target -> target.enqueue(this) { target.repository.words(value.words, value.excluded) } }
+            updateWords(value, false)
         }
+
+    fun updateWords(
+        value: WordsUiState,
+        switching: Boolean,
+    ) {
+        if (value == currentlibrary) return
+        currentlibrary = value
+        local?.let {
+                target ->
+            target.enqueue(this) { target.repository.words(value.words, value.excluded, switching) }
+        }
+    }
 
     private var currentrun by mutableStateOf(RunUiState.RUNNING)
     var run: RunUiState

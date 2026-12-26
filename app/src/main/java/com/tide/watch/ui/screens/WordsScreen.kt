@@ -21,9 +21,13 @@ internal fun WordsScreen(
     back: () -> Unit,
 ) {
     var editing by remember { mutableStateOf<Editing?>(null) }
+    val dao = model.local?.repository?.dao
+    val entries = remember(dao) { dao?.observeWords() }?.collectAsState(initial = emptyList())?.value.orEmpty()
+    val stats = remember(entries) { entries.associateBy { it.word } }
+    val active by com.tide.watch.service.WatchService.activeWord.collectAsState()
     EditorHeader("关键词库", back, "＋ 添加") { editing = Editing(false) }
     model.library.words.forEach { item ->
-        WordCard(item) { editing = Editing(false, item) }
+        WordCard(item, stats[item], active == item) { editing = Editing(false, item) }
     }
     TideCard {
         Text("排除词", fontWeight = FontWeight.Bold)
@@ -32,7 +36,7 @@ internal fun WordsScreen(
             TideChip("＋ 添加", true) { editing = Editing(true) }
         }
     }
-    Text("同一关键词 30 分钟内不重复搜索", fontSize = 12.sp, color = Ink2)
+    Text("按搜索词统计完成并返回列表的作品，仅保存在本机", fontSize = 12.sp, color = Ink2)
     editing?.let { target -> WordDialog(model, target) { editing = null } }
 }
 
@@ -87,30 +91,26 @@ private fun WordDialog(
 @Composable
 private fun WordCard(
     item: String,
+    metrics: com.tide.watch.data.KeywordEntity?,
+    active: Boolean,
     edit: () -> Unit,
 ) {
-    val metrics =
-        mapOf(
-            "家居收纳" to Triple("11.2s", 14, 64),
-            "收纳技巧" to Triple("9.8s", 22, 58),
-            "衣柜整理" to Triple("8.4s", 17, 41),
-            "小户型收纳" to Triple("10.1s", 9, 70),
-            "玄关柜" to Triple("6.2s", 4, 33),
-        )[item]
     TideCard(Modifier.clickable(onClick = edit)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(item, Modifier.weight(1f), fontWeight = FontWeight.Bold)
-            when (item) {
-                "家居收纳" -> TidePill("使用中", Tone.OK)
-                "玄关柜" -> TidePill("低频", Tone.WARN)
+            when {
+                active -> TidePill("使用中", Tone.OK)
+                metrics != null && metrics.seen in 1..3 -> TidePill("低频", Tone.WARN)
                 else -> TidePill("待轮换", Tone.OFF)
             }
         }
-        if (metrics == null) {
+        if (metrics == null || metrics.seen == 0) {
             Text("暂无数据", fontSize = 12.sp, color = Ink2)
         } else {
-            val (stay, seen, video) = metrics
-            Text("平均停留 $stay   已看 $seen 篇   视频占比 $video%", fontSize = 12.sp, color = Ink2)
+            val stay = String.format(java.util.Locale.ROOT, "%.1f", metrics.meanSeconds)
+            val seen = metrics.seen
+            val video = kotlin.math.round(metrics.videoRatio * 100).toInt().coerceIn(0, 100)
+            Text("平均停留 ${stay}s   已看 $seen 篇   视频占比 $video%", fontSize = 12.sp, color = Ink2)
             Box(Modifier.fillMaxWidth().height(5.dp).background(Line, CircleShape)) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(video / 100f).background(Teal, CircleShape))
             }

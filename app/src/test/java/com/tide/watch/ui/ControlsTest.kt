@@ -33,6 +33,55 @@ class ControlsTest {
     }
 
     @Test
+    fun taskPanelKeepsStartVisibleAndExpandsOptions() {
+        val model = DemoModel()
+        compose.setContent { TideTheme { com.tide.watch.ui.screens.CheckScreen(model) } }
+        compose.onNodeWithText("开始持续浏览").assertIsDisplayed()
+        compose.onNodeWithText("单条视频等待上限").assertDoesNotExist()
+        compose.onNodeWithText("高级配置").performScrollTo().performClick()
+        compose.onNodeWithText("单条视频等待上限").assertExists()
+        compose.onNodeWithText("人工接管").performScrollTo().performClick()
+        compose.onNodeWithText("停止触摸后自动继续").assertExists()
+        compose.onNodeWithText("开始持续浏览").assertIsDisplayed()
+    }
+
+    @Test
+    fun trackMenuSelectsAndOpensEditor() {
+        val model = DemoModel()
+        compose.setContent { TideTheme { com.tide.watch.ui.screens.CheckScreen(model, search = true) } }
+        compose.onNodeWithText("当前赛道").performScrollTo().performClick()
+        compose.onNodeWithText("美食").performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals("美食", model.content.track) }
+        compose.onNodeWithText("当前赛道").performScrollTo().performClick()
+        compose.onNodeWithText("管理赛道与搜索词").performScrollTo().performClick()
+        compose.onNodeWithText("新增赛道").assertExists()
+        compose.onNodeWithText("加入当前赛道").assertExists()
+    }
+
+    @Test
+    fun accountFollowsLocalChanges() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val account = com.tide.watch.service.OwnProfile
+        val prefs = account.preferences(app)
+        compose.setContent { TideTheme { com.tide.watch.ui.screens.AccountBadge {} } }
+        compose.onNodeWithText("达").assertDoesNotExist()
+        compose.runOnIdle { prefs.edit().putString(account.KEY, "tide01").apply() }
+        compose.onNodeWithText("01").assertExists()
+        compose.runOnIdle { prefs.edit().putString(account.KEY, "tide98").apply() }
+        compose.onNodeWithText("98").assertExists()
+        compose.runOnIdle { prefs.edit().remove(account.KEY).apply() }
+        compose.onNodeWithText("98").assertDoesNotExist()
+    }
+
+    @Test
+    fun storageFailureHasRetry() {
+        var called = false
+        compose.setContent { TideTheme { com.tide.watch.ui.screens.StartupScreen(true) { called = true } } }
+        compose.onNodeWithText("重新加载").performClick()
+        org.junit.Assert.assertTrue(called)
+    }
+
+    @Test
     fun lockedToggleIgnoresTouches() {
         compose.setContent { TideTheme { TideToggle(true, locked = true) { error("locked") } } }
         compose.onNode(isToggleable()).assertIsNotEnabled().performTouchInput { click() }.assertIsOn()

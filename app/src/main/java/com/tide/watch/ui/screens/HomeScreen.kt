@@ -24,17 +24,10 @@ internal fun HomeScreen(
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text("下午好，阿达", style = Heading)
+            Text("今日概览", style = Heading)
             Text("12月22日 周二 · 小红书 8.61", color = Ink2, fontSize = 12.sp)
         }
-        Box(
-            Modifier.size(40.dp).background(Crimson2, CircleShape).clickable {
-                open(Page.SETTINGS)
-            },
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("达", color = Crimson)
-        }
+        AccountBadge { open(Page.DEVICE) }
     }
     SessionCard(state, model) { open(Page.RUN) }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -59,7 +52,7 @@ internal fun Shortcuts(
             listOf(
                 Triple("赛道与关键词", "${model.content.track} · ${model.library.words.size} 个词", Page.CONTENT),
                 Triple("浏览节奏", "${model.pace.mode}档", Page.PACE),
-                Triple("账号与设备", "这台手机", Page.DEVICE),
+                Triple("账号与设备", android.os.Build.MODEL, Page.DEVICE),
             )
         items.forEach { (label, value, page) ->
             Surface(
@@ -70,7 +63,14 @@ internal fun Shortcuts(
             ) {
                 Column(Modifier.padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp)
-                    Text(value, fontSize = 10.sp, color = Ink2, lineHeight = 16.sp)
+                    Text(
+                        value,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        fontSize = 10.sp,
+                        color = Ink2,
+                        lineHeight = 16.sp,
+                    )
                 }
             }
         }

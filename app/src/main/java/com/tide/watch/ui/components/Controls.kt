@@ -15,6 +15,7 @@ internal enum class Kind { PRIMARY, GHOST, DARK, DANGER }
 
 internal enum class Tone(val fg: Color, val bg: Color) {
     OK(Teal, Teal2),
+    INFO(Color(0xFF3A6CC8), Color(0xFFE8F3FF)),
     RUN(Teal, Teal2),
     WARN(Amber, Amber2),
     RED(Crimson, Crimson2),
@@ -165,7 +166,7 @@ internal fun TideStat(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier) {
-        Text(value, style = Heading, fontSize = 26.sp)
+        Text(value, style = Heading, fontSize = if (value.contains(":")) 19.sp else 26.sp, lineHeight = 32.sp)
         Text(label, color = Ink2, fontSize = 11.sp)
     }
 }
