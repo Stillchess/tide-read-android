@@ -67,6 +67,20 @@ internal class NoteTrial(
     private val failed = FailedCovers()
     private var pendingKey: String? = null
     private val probe = VideoProbe()
+    private val resumeProbe = ResumeProbe()
+
+    fun matchesPrior(frame: Reading): Boolean =
+        readNodes {
+            resumeProbe.matches(
+                frame.id,
+                frame.reason,
+                frame.frame,
+                frame.visibleNodes.any {
+                    it.className?.toString()?.endsWith("SeekBar") == true
+                },
+            )
+        }
+
     private val coverCache = VideoCoverCache()
     private var resumedDetail = false
 
@@ -75,6 +89,7 @@ internal class NoteTrial(
     }
 
     fun listReady() {
+        resumeProbe.remember(-1, DetailKind.UNKNOWN)
         coverCache.clear()
         resumedDetail = false
         fallback = null
@@ -180,6 +195,8 @@ internal class NoteTrial(
         key: String?,
         coverDuration: Int? = null,
     ): String {
+        resumeProbe.remember(detail.windowId, detail.kind)
+        if (resumedDetail) service.resumed(detail.kind.name)
         val message = if (detail.kind == DetailKind.VIDEO) "视频" else "图文"
         completedType = "完成$message"
         record("确认$message")

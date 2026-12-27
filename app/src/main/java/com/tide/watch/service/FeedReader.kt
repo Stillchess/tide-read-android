@@ -52,7 +52,20 @@ internal class FeedReader(private val service: WatchService) {
         continuedWindow = -1
     }
 
-    fun read(starting: Boolean): Reading = readNodes { snapshot(starting) }
+    var scans = 0L
+        private set
+    var scanMs = 0L
+        private set
+
+    fun read(starting: Boolean): Reading {
+        val begin = android.os.SystemClock.elapsedRealtime()
+        scans++
+        try {
+            return readNodes { snapshot(starting) }
+        } finally {
+            scanMs += android.os.SystemClock.elapsedRealtime() - begin
+        }
+    }
 
     private fun snapshot(starting: Boolean): Reading {
         val windows = service.windows.sortedByDescending { it.layer }
