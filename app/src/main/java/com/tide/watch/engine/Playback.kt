@@ -15,16 +15,49 @@ internal data class Playback(val elapsed: Int?, val total: Int) {
 }
 
 internal object PlayerTime {
-    private const val TIME = """((?:\d{1,2}:)?\d{1,2}:[0-5]\d)"""
-    private val pair = Regex("""(?:视频进度|播放进度|当前播放|已播放|当前时间)?[ :]*$TIME\s*(?:/|of|[, ]*共|[, ]+总时长:?)\s*$TIME""")
+    private const val CLOCK = """(?:\d{1,2}:)?\d{1,2}:[0-5]\d"""
+    private const val UNITS = """(?:\d{1,2}(?:小时|时))?(?:\d{1,3}分(?:钟)?)?\d{1,3}秒"""
+    private const val TIME = "($CLOCK|$UNITS)"
+    private const val PREFIX = "(?:视频进度|播放进度|当前播放|已播放|当前时间|播放)"
+    private val pair = Regex("""$PREFIX?[:, ]*$TIME\s*(?:/|of|,? *(?:共|总时长):?)\s*$TIME(?: *进度条)?""")
     private val duration = Regex("""(?:视频时长|总时长|时长|共)[: ]*$TIME""")
-    private val current = Regex("""(?:已播放|当前时间|播放进度)[: ]*$TIME""")
+    private val current = Regex("""$PREFIX[: ]*$TIME""")
     private val single = Regex(TIME)
+    private val unitFields = Regex("""(?:(\d{1,2})(?:小时|时))?(?:(\d{1,3})分(?:钟)?)?(\d{1,3})秒""")
+    private val badge = Regex("""(?:视频(?:时长)?[, :]*|▶ *)?$TIME""")
+    private val embedded = Regex("""(?:视频时长|总时长|时长)[,: ]*$TIME(?![\d:])""")
+    private val spaces = Regex("""\s+""")
+    private val unitSpace = Regex("""(?<=\d) (?=[小时分钟秒])|(?<=[时分钟]) (?=\d)""")
+
+    private fun normalize(raw: String): String {
+        val text = raw.trim().replace('：', ':').replace('／', '/').replace('，', ',')
+        return if (text.any { it.isWhitespace() }) text.replace(spaces, " ").replace(unitSpace, "") else text
+    }
 
     private fun seconds(raw: String): Int? {
+        if (':' !in raw) {
+            val fields = unitFields.matchEntire(raw)?.groupValues ?: return null
+            val hours = fields[1].toIntOrNull() ?: 0
+            val minutes = fields[2].toIntOrNull() ?: 0
+            val seconds = fields[3].toInt()
+            if (fields[1].isNotEmpty() && minutes >= 60) return null
+            if ((fields[1].isNotEmpty() || fields[2].isNotEmpty()) && seconds >= 60) return null
+            return (hours * 60 + minutes) * 60 + seconds
+        }
         val parts = raw.split(':').map { it.toInt() }
         if (parts.size == 3 && parts[1] >= 60) return null
         return parts.fold(0) { sum, part -> sum * 60 + part }
+    }
+
+    fun cover(labels: Set<String>): Int? {
+        val found = mutableSetOf<Int>()
+        for (label in labels) {
+            if (label.none { it == ':' || it == '：' || it == '秒' }) continue
+            val text = normalize(label)
+            badge.matchEntire(text)?.let { found.add(seconds(it.groupValues[1]) ?: return null) }
+            for (match in embedded.findAll(text)) found.add(seconds(match.groupValues[1]) ?: return null)
+        }
+        return found.singleOrNull()?.takeIf { it > 0 }
     }
 
     fun read(
@@ -34,8 +67,11 @@ internal object PlayerTime {
         val totals = mutableSetOf<Int>()
         val positions = mutableSetOf<Int>()
         for (label in labels) {
-            val value = label.trim().replace('：', ':').replace('／', '/').replace('，', ',')
-            PhonePolicy.duration(value)?.let { totals.add(it) }
+            if (label.none { it == ':' || it == '：' || it == '秒' }) continue
+            val value = normalize(label)
+            if ("时长" in value) {
+                for (hint in embedded.findAll(value)) totals.add(seconds(hint.groupValues[1]) ?: return null)
+            }
             pair.matchEntire(value)?.let {
                 positions.add(seconds(it.groupValues[1]) ?: return null)
                 totals.add(seconds(it.groupValues[2]) ?: return null)

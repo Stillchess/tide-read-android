@@ -33,24 +33,7 @@ internal class VideoIdentity(private var current: Int?) {
     }
 
     companion object {
-        private val pair = Regex("""((?:\d{1,2}:)?\d{1,2}:\d{2})\s*(?:/|共|总时长)\s*((?:\d{1,2}:)?\d{1,2}:\d{2})""")
-        private val units = Regex("""(?:(\d+)分)?(\d+)秒""")
-
-        fun clock(hints: List<String>): Playback? {
-            for (hint in hints) {
-                val value = hint.replace('：', ':').replace('／', '/')
-                val match = pair.find(value)
-                if (match != null) return PlayerTime.read(listOf(match.value.replace("总时长", "/")))
-                val parts = units.findAll(value).map { it.groupValues }.toList()
-                if (parts.size == 2 && ("共" in value || "总" in value || "/" in value)) {
-                    val times = parts.map { (it[1].toIntOrNull() ?: 0) * 60 + (it[2].toIntOrNull() ?: return null) }
-                    if (times.last() > 0 && times.first() in 0..times.last()) {
-                        return Playback(times.first(), times.last())
-                    }
-                }
-            }
-            return null
-        }
+        fun clock(hints: List<String>): Playback? = PlayerTime.read(hints)
 
         fun key(labels: Set<String>): Int? =
             labels.filter { label ->

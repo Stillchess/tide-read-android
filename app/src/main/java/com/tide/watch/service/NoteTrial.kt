@@ -41,6 +41,7 @@ private data class Detail(
     val bars: Int = 0,
     val hints: Boolean = false,
     val playerState: String = "unknown",
+    val caption: String? = null,
 )
 
 internal class NoteTrial(
@@ -66,6 +67,7 @@ internal class NoteTrial(
     private val failed = FailedCovers()
     private var pendingKey: String? = null
     private val probe = VideoProbe()
+    private val coverCache = VideoCoverCache()
     private var resumedDetail = false
 
     fun deferCurrent() {
@@ -73,6 +75,7 @@ internal class NoteTrial(
     }
 
     fun listReady() {
+        coverCache.clear()
         resumedDetail = false
         fallback = null
         albumComments.clear()
@@ -153,7 +156,8 @@ internal class NoteTrial(
             android.util.Log.i("TideTrial", "coverDeferred=true window=$openedWindow")
             return "详情未确认"
         }
-        return watchAndReturn(detail, window, card.key, current.duration)
+        val cover = if (card.duration == null || current.duration == card.duration) current.duration else null
+        return watchAndReturn(detail, window, card.key, cover)
     }
 
     fun isDetail(frame: Reading): Boolean =
@@ -166,7 +170,8 @@ internal class NoteTrial(
         if (!service.serviceMayResume(strategy) || !ready()) return "恢复等待"
         val detail = inspect() ?: return "页面待确认"
         if (detail.windowId != window) return "窗口变化"
-        return watchAndReturn(detail, sourceWindow.takeIf { it >= 0 } ?: window, null)
+        val cached = coverCache.restore(window, detail.caption)
+        return watchAndReturn(detail, sourceWindow.takeIf { it >= 0 } ?: window, null, cached)
     }
 
     private suspend fun watchAndReturn(
@@ -499,6 +504,7 @@ internal class NoteTrial(
         detail: Detail,
         coverDuration: Int?,
     ): Boolean {
+        coverCache.remember(detail.windowId, detail.caption, coverDuration)
         val start = probe.start(reader.searchTerm.isNotBlank(), pendingKey, coverDuration, resumedDetail)
         android.util.Log.i("TideVideo", start)
         var outcome = "interrupted"
@@ -512,6 +518,7 @@ internal class NoteTrial(
                 }
             success
         } finally {
+            if (outcome != "interrupted") coverCache.clear()
             android.util.Log.i("TideVideo", probe.end(outcome))
         }
     }
@@ -614,6 +621,7 @@ internal class NoteTrial(
                 progress("连播切换 · 返回列表读取下一条")
                 return skip("播放器切换作品 · 上条未确认播完")
             }
+            if (next.caption != null && detail.caption != null && next.caption != detail.caption) coverCache.clear()
             observeVideo(next)
             time = next.playback
             fraction = next.fraction
@@ -842,6 +850,7 @@ internal class NoteTrial(
             bars = bars.size,
             hints = snapshot.labels.any { ":" in it || "：" in it || "时长" in it || "秒" in it },
             playerState = state,
+            caption = VideoCoverCache.caption(snapshot.labels),
         )
     }
 
@@ -896,11 +905,9 @@ internal class NoteTrial(
                 null
             }
         val hints = listOfNotNull(state?.toString(), bar?.contentDescription?.toString(), bar?.text?.toString())
-        val direct = VideoIdentity.clock(hints)
-        if (direct != null) return direct
-        val clocks = labels.filter { it.matches(Regex("""/?\d{1,2}:\d{2}""")) }.distinct()
-        val nearby = if (controls.none { ":" in it } && clocks.size == 2) clocks else controls
-        return PlayerTime.read(labels + hints, nearby)
+        VideoIdentity.clock(hints)?.takeIf { it.elapsed != null }?.let { return it }
+        // Only pair standalone timestamps when both are siblings of the same progress control.
+        return PlayerTime.read(labels + hints, controls)
     }
 
     private fun photo(

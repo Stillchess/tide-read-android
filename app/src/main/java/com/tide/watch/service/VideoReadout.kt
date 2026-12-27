@@ -4,23 +4,9 @@ import com.tide.watch.engine.Playback
 import com.tide.watch.engine.PlayerTime
 
 internal object VideoReadout {
-    private val badge = Regex("""(?:视频(?:时长)?[，,：: ]*)?((?:\d{1,2}:)?\d{1,2}:[0-5]\d)""")
     private const val PERCENT = 100
-    private val embedded = Regex("""(?:视频时长|总时长|时长)[，,：: ]*((?:\d{1,2}:)?\d{1,2}:[0-5]\d)(?![\d:])""")
 
-    fun cover(labels: Set<String>): Int? {
-        val badges =
-            labels.flatMap {
-                val text = it.trim().replace('：', ':')
-                val exact = badge.matchEntire(text)
-                if (exact != null) {
-                    listOf(exact.groupValues[1])
-                } else {
-                    embedded.findAll(text).map { m -> m.groupValues[1] }.toList()
-                }
-            }
-        return PlayerTime.read(labels + badges.map { "总时长 $it" })?.total
-    }
+    fun cover(labels: Set<String>): Int? = PlayerTime.cover(labels)
 
     fun display(
         time: Playback?,
