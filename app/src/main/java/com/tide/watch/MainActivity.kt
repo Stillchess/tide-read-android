@@ -20,12 +20,17 @@ import dagger.hilt.android.AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
-        com.tide.watch.service.WatchService.homeVisible()
+        com.tide.watch.service.WatchService.homeVisible(this)
+    }
+
+    override fun onPause() {
+        com.tide.watch.service.WatchService.homeHidden(this)
+        super.onPause()
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
-        if (hasWindowFocus()) com.tide.watch.service.WatchService.homeVisible()
+        if (hasWindowFocus()) com.tide.watch.service.WatchService.homeVisible(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

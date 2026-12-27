@@ -2,6 +2,7 @@ package com.tide.watch.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.Activity
 import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.lang.ref.WeakReference
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -47,7 +49,7 @@ internal class WatchService : AccessibilityService() {
     private val profileObserver = ProfileObserver(this, scope)
     private var job: Job? = null
     private val dao by lazy { (application as TideApp).storage.repository.dao }
-    private val controls by lazy { FloatingControls(this, ::togglePause, ::stopActive, ::outsideTouch, ::returnHome) }
+    private val controls by lazy { FloatingControls(this, ::requestToggle, ::stopActive, ::outsideTouch, ::returnHome) }
     private var dailyHours = 0
     private var beforeToday = 0L
     private var ticker: Job? = null
@@ -101,8 +103,83 @@ internal class WatchService : AccessibilityService() {
     }
 
     private var homeRequest: Job? = null
+    private var returnRequest: Job? = null
+
+    private fun requestToggle() {
+        if (!statusFlow.value.running || returnRequest?.isActive == true || homeRequest?.isActive == true) return
+        val activity = homeActivity?.get()
+        if (!paused || activity == null) {
+            togglePause()
+            return
+        }
+        takeover.clear()
+        val revision = ++controlRevision
+        val task = session
+        val launch = activity.packageManager.getLaunchIntentForPackage(PageRecognizer.TARGET)
+        if (launch == null || activity.isFinishing || activity.isDestroyed) {
+            showProgress("无法打开小红书 · 请检查应用后重试")
+            return
+        }
+        showProgress("正在返回小红书")
+        try {
+            activity.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (error: android.content.ActivityNotFoundException) {
+            returnFailed(error.javaClass.simpleName)
+            return
+        } catch (error: SecurityException) {
+            returnFailed(error.javaClass.simpleName)
+            return
+        }
+        trace("returnTarget=requested")
+        returnRequest = scope.launch { awaitTarget(task, revision) }
+    }
+
+    private suspend fun awaitTarget(
+        task: Long,
+        revision: Long,
+    ) {
+        val probe = ForegroundReturn(SystemClock.elapsedRealtime())
+        while (statusFlow.value.running && paused && task == session && revision == controlRevision) {
+            delay(RETURN_POLL)
+            if (task != session || revision != controlRevision || !paused || !statusFlow.value.running) return
+            val current =
+                try {
+                    reader.read(false)
+                } catch (_: ReadInterrupted) {
+                    Reading(Reason.NO_ROOT)
+                }
+            val step = probe.observe(SystemClock.elapsedRealtime(), current.id, current.reason, current.frame)
+            when (step) {
+                ReturnStep.WAIT -> Unit
+                ReturnStep.RESCAN -> {
+                    if (controls.touching) {
+                        returnFailed("touch")
+                        return
+                    }
+                    trace("returnTarget=confirmed window=${current.id}")
+                    togglePause()
+                    return
+                }
+                ReturnStep.BLOCKED -> {
+                    trace("returnTarget=blocked reason=${current.reason}")
+                    showProgress("已暂停 · 请确认小红书页面后继续")
+                    return
+                }
+                ReturnStep.TIMEOUT -> {
+                    returnFailed("timeout")
+                    return
+                }
+            }
+        }
+    }
+
+    private fun returnFailed(cause: String) {
+        trace("returnTarget=failed cause=$cause")
+        showProgress("仍在暂停 · 请打开小红书后点继续")
+    }
 
     private fun returnHome() {
+        returnRequest?.cancel()
         if (homeRequest?.isActive == true) return
         val running = statusFlow.value.running
         trace("returnHome running=$running paused=$paused")
@@ -771,6 +848,7 @@ internal class WatchService : AccessibilityService() {
         Log.i("TideTrial", "finish=$reason swipes=$count")
         val result = "$reason · 已上滑 $count 次"
         statusFlow.value = CheckStatus(true, false, result)
+        returnRequest?.cancel()
         ticker?.cancel()
         usage?.apply {
             sample(watchedMs())
@@ -924,6 +1002,7 @@ internal class WatchService : AccessibilityService() {
     companion object {
         private const val READ_TIMEOUT = 30000L
         private const val CHECKPOINT_MS = 15000L
+        private const val RETURN_POLL = 200L
         private const val REDIRECT_POLLS = 8
         private const val QUIET_POLL = 30000L
         private const val TAP_MS = 85L
@@ -948,25 +1027,19 @@ internal class WatchService : AccessibilityService() {
         private val wordFlow = MutableStateFlow("")
         val activeWord = wordFlow.asStateFlow()
 
+        private var homeActivity: WeakReference<Activity>? = null
+
         fun pauseOrContinue() {
-            val service = instance ?: return
-            if (!status.value.running) return
-            if (service.paused) {
-                val opened =
-                    runCatching {
-                        val launch = service.packageManager.getLaunchIntentForPackage(PageRecognizer.TARGET)
-                        service.startActivity(requireNotNull(launch).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                if (opened.isFailure) {
-                    service.showProgress("请打开小红书后在悬浮窗继续")
-                    return
-                }
-            }
-            service.togglePause()
+            instance?.requestToggle()
         }
 
-        fun homeVisible() {
+        fun homeVisible(activity: Activity) {
+            homeActivity = WeakReference(activity)
             instance?.confirmHome()
+        }
+
+        fun homeHidden(activity: Activity) {
+            if (homeActivity?.get() === activity) homeActivity = null
         }
 
         fun begin(config: WatchConfig) {
