@@ -20,7 +20,11 @@ internal data class Reading(
     val bounds: Rect = Rect(),
     val id: Int = -1,
     val visibleNodes: List<AccessibilityNodeInfo> = emptyList(),
-)
+) {
+    val bars by lazy(LazyThreadSafetyMode.NONE) {
+        visibleNodes.filter { it.className?.toString()?.endsWith("SeekBar") == true }
+    }
+}
 
 internal class FeedReader(private val service: WatchService) {
     private var pendingReturn: SearchReturnProbe? = null
@@ -68,8 +72,8 @@ internal class FeedReader(private val service: WatchService) {
     }
 
     private fun snapshot(starting: Boolean): Reading {
-        val windows = service.windows.sortedByDescending { it.layer }
-        val top = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        val windows = service.windows
+        val top = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.maxByOrNull { it.layer }
         val locked =
             service.getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
                 !service.getSystemService(PowerManager::class.java).isInteractive
@@ -79,7 +83,9 @@ internal class FeedReader(private val service: WatchService) {
                     (it.isFocused || it.isActive)
             }
         val type = top?.type ?: -1
-        Log.i("TideCheck", "windowCount=${windows.size} topType=$type locked=$locked blocking=$blocking")
+        if (locked || blocking || top == null) {
+            Log.i("TideCheck", "windowCount=${windows.size} topType=$type locked=$locked blocking=$blocking")
+        }
         val reading =
             when {
                 locked -> Reading(Reason.LOCKED)
@@ -98,8 +104,8 @@ internal class FeedReader(private val service: WatchService) {
         val root = window.root ?: return Reading(Reason.NO_ROOT)
         val app = root.packageName?.toString()
         val target = app == PageRecognizer.TARGET
-        Log.i("TideCheck", "targetWindowFound=$target windowType=${window.type}")
         if (!target) {
+            Log.i("TideCheck", "targetWindowFound=false windowType=${window.type}")
             return Reading(CheckPolicy.missingTarget(starting))
         }
         val bounds = Rect()
@@ -113,6 +119,15 @@ internal class FeedReader(private val service: WatchService) {
         var input = false
         var hasList = false
         val area = Rect()
+
+        fun collect(
+            value: CharSequence?,
+            chosen: Boolean,
+        ) {
+            val label = value?.toString()?.trim() ?: return
+            labels.add(label)
+            if (chosen) selected.add(label)
+        }
         while (queue.isNotEmpty() && count < FeedCheck.MAX_NODES) {
             val node = queue.removeFirst()
             count++
@@ -125,11 +140,9 @@ internal class FeedReader(private val service: WatchService) {
                     input = true
                 } else {
                     if (!node.isEditable) visible.add(node)
-                    listOfNotNull(node.text, node.contentDescription).forEach {
-                        val label = it.toString().trim()
-                        labels.add(label)
-                        if (node.isSelected) selected.add(label)
-                    }
+                    val chosen = node.isSelected
+                    collect(node.text, chosen)
+                    collect(node.contentDescription, chosen)
                 }
             }
             repeat(node.childCount) { node.getChild(it)?.let(queue::add) }
@@ -141,8 +154,9 @@ internal class FeedReader(private val service: WatchService) {
         if (raw == Screen.AD) Log.i("TideCheck", "adEvidence=$evidence knownNote=$known window=${window.id}")
         val snapshot = if (evidence == AdEvidence.MENTION) AdRecovery.withoutHint(original) else original
         val screen = FeedCheck.classify(snapshot, hasList)
-        val hit = FeedCheck.explain(labels, selected)
-        Log.i("TideCheck", "nodeCount=$count raw=$raw screen=$screen list=$hasList $hit")
+        if (Log.isLoggable("TideCheck", Log.DEBUG)) {
+            Log.d("TideCheck", "nodeCount=$count raw=$raw screen=$screen list=$hasList")
+        }
         val result = CheckPolicy.reason(screen, screen == Screen.FEED && "推荐页" in snapshot.labels)
         val manualReturn = window.id == source && source >= 0 && continuedWindow != source
         if (manualReturn && pendingReturn == null && hasList && !input && queue.isEmpty() &&
@@ -173,7 +187,7 @@ internal class FeedReader(private val service: WatchService) {
                 result == Reason.READY -> Reason.WAIT
                 else -> result
             }
-        if (searchTerm.isNotBlank()) {
+        if (searchTerm.isNotBlank() && (pendingReturn != null || Log.isLoggable("TideCheck", Log.DEBUG))) {
             val query = searchTerm in labels
             val tabs = "综合" in labels
             Log.i(

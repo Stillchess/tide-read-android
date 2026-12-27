@@ -709,7 +709,7 @@ internal class WatchService : AccessibilityService() {
                     val initialMs = measuredMs
                     val result =
                         watchdog.monitor({ paused || rescan || controls.touching }) {
-                            if (resumeNote) trial.resumeDetail(first.id) else trial.run(first.id)
+                            if (resumeNote) trial.resumeDetail(first.id) else trial.run(first)
                         }
                     trace("result=$result paused=$paused rescan=$rescan completed=${plan.completed}")
                     if (paused || rescan) continue

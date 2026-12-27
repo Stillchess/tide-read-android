@@ -25,7 +25,10 @@ internal data class Snapshot(
     val ids: Set<String> = emptySet(),
     val noteId: String? = null,
     val autoplay: Boolean = false,
-)
+) {
+    // Classification belongs to this snapshot only. copy() starts a new classification.
+    val recognition: Recognition by lazy { PageRecognizer.classify(this) }
+}
 
 internal data class Recognition(val screen: Screen, val confidence: Double)
 
@@ -58,7 +61,9 @@ internal object PageRecognizer {
             Screen.FEED to setOf("推荐页"),
         )
 
-    fun recognize(frame: Snapshot): Recognition {
+    fun recognize(frame: Snapshot): Recognition = frame.recognition
+
+    internal fun classify(frame: Snapshot): Recognition {
         if (frame.app != TARGET) return Recognition(Screen.SYSTEM, 1.0)
         val labels = frame.labels.map { it.trim() }
         val block =

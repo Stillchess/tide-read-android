@@ -50,16 +50,24 @@ internal object TrialPolicy {
             else -> "READY"
         }
 
-    fun imageIndex(labels: Set<String>): Pair<Int, Int>? =
-        labels.flatMap { label ->
-            listOf(page, chinese, english).flatMap { pattern ->
-                pattern.findAll(label).mapNotNull { match ->
+    private val formats = listOf(page, chinese, english)
+
+    fun imageIndex(labels: Set<String>): Pair<Int, Int>? {
+        var found: Pair<Int, Int>? = null
+        for (label in labels) {
+            if (label.none { it.isDigit() }) continue
+            for (pattern in formats) {
+                for (match in pattern.findAll(label)) {
                     val i = match.groupValues[1].toInt()
                     val total = match.groupValues[2].toInt()
-                    if (i in 1..total) i to total else null
-                }.toList()
+                    if (i !in 1..total) continue
+                    if (found != null && found != (i to total)) return null
+                    found = i to total
+                }
             }
-        }.distinct().singleOrNull()
+        }
+        return found
+    }
 
     fun explicitIndex(labels: Set<String>): Pair<Int, Int>? =
         imageIndex(labels.filter { chinese.containsMatchIn(it) }.toSet())
@@ -68,8 +76,10 @@ internal object TrialPolicy {
         labels: Set<String>,
         hasPager: Boolean,
         hasSeek: Boolean,
+        explicit: Pair<Int, Int>? = explicitIndex(labels),
+        index: Pair<Int, Int>? = explicit ?: imageIndex(labels),
     ): DetailKind {
-        val image = explicitIndex(labels) != null || (hasPager && (imageIndex(labels) != null || "图文详情" in labels))
+        val image = explicit != null || (hasPager && (index != null || "图文详情" in labels))
         val movie = hasSeek || labels.any { it in video || it == "播放" || it == "暂停" }
         return when {
             image == movie -> DetailKind.UNKNOWN

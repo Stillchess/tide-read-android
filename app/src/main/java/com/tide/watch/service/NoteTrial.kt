@@ -67,21 +67,16 @@ internal class NoteTrial(
     private val failed = FailedCovers()
     private var pendingKey: String? = null
     private val probe = VideoProbe()
+    private val coverCache = VideoCoverCache()
+    private var lastKind = DetailKind.UNKNOWN
+    private var lastIndex: Pair<Int, Int>? = null
     private val resumeProbe = ResumeProbe()
 
     fun matchesPrior(frame: Reading): Boolean =
         readNodes {
-            resumeProbe.matches(
-                frame.id,
-                frame.reason,
-                frame.frame,
-                frame.visibleNodes.any {
-                    it.className?.toString()?.endsWith("SeekBar") == true
-                },
-            )
+            resumeProbe.matches(frame.id, frame.reason, frame.frame, frame.bars.isNotEmpty())
         }
 
-    private val coverCache = VideoCoverCache()
     private var resumedDetail = false
 
     fun deferCurrent() {
@@ -137,14 +132,15 @@ internal class NoteTrial(
         return clicked
     }
 
-    suspend fun run(window: Int): String {
+    suspend fun run(first: Reading): String {
+        val window = first.id
         incomplete = null
         android.util.Log.i("TideTrial", "allImages=${strategy.allImages} fullVideo=${strategy.fullVideo}")
         listReady()
         sourceWindow = window
         reader.rememberSource(window)
         emptyReason = "未找到可确认的笔记封面"
-        val card = choose(window) ?: return emptyReason
+        val card = choose(first) ?: return emptyReason
         if (!service.serviceMayResume(strategy) || !ready()) return "任务已暂停"
         val current =
             cards(window).firstOrNull {
@@ -622,9 +618,9 @@ internal class NoteTrial(
             delay(SECOND)
             ticks++
             if (!ready()) return false
-            val next = inspect()
+            val frame = reader.read(false)
+            val next = inspect(frame)
             if (next == null && complete) {
-                val frame = reader.read(false)
                 if (frame.id != detail.windowId || frame.reason != Reason.UNKNOWN) return false
                 time = null
                 fraction = null
@@ -826,20 +822,24 @@ internal class NoteTrial(
         val pager =
             nodes.firstOrNull { horizontal(it, frame.bounds) }
                 ?: if (index != null && back) photo(nodes, frame.bounds) else null
-        val bars = nodes.filter { it.className.toString().endsWith("SeekBar") }
+        val bars = frame.bars
         val seek = bars.isNotEmpty()
-        val standalone = snapshot.labels.any { TrialPolicy.imageIndex(setOf(it)) == index && it.matches(PAGE_LABEL) }
-        val anchored = back && !seek && index != null && standalone
-        val kind = TrialPolicy.kind(snapshot.labels, pager != null || anchored, seek)
-        android.util.Log.i("TideTrial", "kind=$kind explicit=${explicit != null} region=${pager != null} back=$back")
+        val anchored =
+            back && !seek && index != null &&
+                snapshot.labels.any { it.matches(PAGE_LABEL) && TrialPolicy.imageIndex(setOf(it)) == index }
+        val kind = TrialPolicy.kind(snapshot.labels, pager != null || anchored, seek, explicit, index)
+        if (kind != lastKind || index != lastIndex) {
+            android.util.Log.i("TideTrial", "kind=$kind index=$index explicit=${explicit != null} back=$back")
+            lastKind = kind
+            lastIndex = index
+        }
         if (kind == DetailKind.UNKNOWN || (!back && pager == null && !seek && explicit == null)) return null
-        val playback = if (kind == DetailKind.VIDEO) readTime(nodes) else null
+        val playback = if (kind == DetailKind.VIDEO) readTime(nodes, bars.singleOrNull()) else null
         val range = bars.singleOrNull()?.rangeInfo
         val fraction =
             range?.let {
                 if (it.max > it.min && it.current in it.min..it.max) (it.current - it.min) / (it.max - it.min) else null
             }
-        android.util.Log.i("TideTrial", "index=$index clock=$playback fraction=$fraction")
         val area =
             pager?.let { Rect().apply { it.getBoundsInScreen(this) } }
                 ?: if (kind == DetailKind.IMAGE && index != null && back && !seek) {
@@ -898,9 +898,10 @@ internal class NoteTrial(
         return band
     }
 
-    private fun readTime(nodes: List<AccessibilityNodeInfo>): Playback? {
-        val labels = nodes.flatMap { listOfNotNull(it.text, it.contentDescription).map { value -> value.toString() } }
-        val bar = nodes.singleOrNull { it.className.toString().endsWith("SeekBar") }
+    private fun readTime(
+        nodes: List<AccessibilityNodeInfo>,
+        bar: AccessibilityNodeInfo?,
+    ): Playback? {
         val parent = bar?.parent
         val controls =
             if (parent == null) {
@@ -924,7 +925,16 @@ internal class NoteTrial(
         val hints = listOfNotNull(state?.toString(), bar?.contentDescription?.toString(), bar?.text?.toString())
         VideoIdentity.clock(hints)?.takeIf { it.elapsed != null }?.let { return it }
         // Only pair standalone timestamps when both are siblings of the same progress control.
-        return PlayerTime.read(labels + hints, controls)
+        val labels = hints.toMutableList()
+
+        fun addTime(value: CharSequence?) {
+            if (value != null && value.any { it == ':' || it == '：' || it == '秒' }) labels.add(value.toString())
+        }
+        for (node in nodes) {
+            addTime(node.text)
+            addTime(node.contentDescription)
+        }
+        return PlayerTime.read(labels, controls)
     }
 
     private fun photo(
@@ -965,12 +975,13 @@ internal class NoteTrial(
 
     private var emptyReason = "未找到可确认的笔记封面"
 
-    private suspend fun choose(window: Int): Card? {
-        repeat(3) {
+    private suspend fun choose(first: Reading): Card? {
+        repeat(3) { attempt ->
             if (!ready()) return null
             val prefer = strategy.preferredMedia()
+            val candidates = if (attempt == 0) cards(first.id, first) else cards(first.id)
             val options =
-                cards(window).filter {
+                candidates.filter {
                     strategy.mode == 0 || it.media == DetailKind.UNKNOWN || it.media == prefer
                 }.sortedWith(
                     compareByDescending<Card> { it.media == prefer }
@@ -1012,10 +1023,15 @@ internal class NoteTrial(
         return minimum
     }
 
-    private fun cards(window: Int): List<Card> = readNodes { visibleCards(window) }
+    private fun cards(
+        window: Int,
+        frame: Reading = reader.read(false),
+    ): List<Card> = readNodes { visibleCards(window, frame) }
 
-    private fun visibleCards(window: Int): List<Card> {
-        val frame = reader.read(false)
+    private fun visibleCards(
+        window: Int,
+        frame: Reading,
+    ): List<Card> {
         if (frame.reason != Reason.READY || frame.id != window) return emptyList()
         val visible = frame.visibleNodes
         val minimum = minCoverRow(visible, frame.bounds)
