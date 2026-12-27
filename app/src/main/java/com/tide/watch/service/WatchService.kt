@@ -469,6 +469,7 @@ internal class WatchService : AccessibilityService() {
         strategy: Strategy,
     ) {
         val excluded = dao.keywords().filter { it.excluded }.map { it.word }
+        Log.i("TideVideo", "run=$session")
         val guard = BrowseGuard()
         val watchdog = ReadingWatchdog(READ_TIMEOUT + strategy.commentMs, SystemClock::elapsedRealtime)
         val report: (String) -> Unit = { message ->

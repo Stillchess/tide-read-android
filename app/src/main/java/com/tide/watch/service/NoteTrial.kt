@@ -38,6 +38,9 @@ private data class Detail(
     val viewport: Rect,
     val explicitAlbum: Boolean,
     val videoKey: Int? = null,
+    val bars: Int = 0,
+    val hints: Boolean = false,
+    val playerState: String = "unknown",
 )
 
 internal class NoteTrial(
@@ -62,12 +65,15 @@ internal class NoteTrial(
     private val albumComments = AlbumComments()
     private val failed = FailedCovers()
     private var pendingKey: String? = null
+    private val probe = VideoProbe()
+    private var resumedDetail = false
 
     fun deferCurrent() {
         pendingKey?.let(failed::remember)
     }
 
     fun listReady() {
+        resumedDetail = false
         fallback = null
         albumComments.clear()
         canRecover = false
@@ -154,6 +160,7 @@ internal class NoteTrial(
         frame.reason in setOf(Reason.UNKNOWN, Reason.WAIT) && inspect(frame)?.windowId == frame.id
 
     suspend fun resumeDetail(window: Int): String {
+        resumedDetail = true
         canRecover = false
         incomplete = null
         if (!service.serviceMayResume(strategy) || !ready()) return "恢复等待"
@@ -492,6 +499,41 @@ internal class NoteTrial(
         detail: Detail,
         coverDuration: Int?,
     ): Boolean {
+        val start = probe.start(reader.searchTerm.isNotBlank(), pendingKey, coverDuration, resumedDetail)
+        android.util.Log.i("TideVideo", start)
+        var outcome = "interrupted"
+        return try {
+            val success = playVideo(detail, coverDuration)
+            outcome =
+                when {
+                    skipped -> "skipped"
+                    success -> "target"
+                    else -> "interrupted"
+                }
+            success
+        } finally {
+            android.util.Log.i("TideVideo", probe.end(outcome))
+        }
+    }
+
+    private fun observeVideo(detail: Detail) {
+        val sample =
+            probe.sample(
+                detail.playback,
+                detail.fraction,
+                detail.bars,
+                detail.videoKey != null,
+                detail.hints,
+                detail.playerState,
+            )
+        if (sample != null) android.util.Log.i("TideVideo", sample)
+    }
+
+    private suspend fun playVideo(
+        detail: Detail,
+        coverDuration: Int?,
+    ): Boolean {
+        observeVideo(detail)
         val seconds = strategy.videoSeconds()
         val tracker = PlaybackTracker(strategy.videoCap)
         val wait = VideoWait(service.watchedMs(), strategy.videoCap)
@@ -567,10 +609,12 @@ internal class NoteTrial(
             if (next == null) return false
             if (next.kind != DetailKind.VIDEO || next.windowId != detail.windowId) return false
             if (identity.changedAfterLoad(next.videoKey, ticks)) {
+                android.util.Log.i("TideVideo", "identityChanged=true")
                 android.util.Log.i("TideTrial", "videoChanged=true returnToList=true ticks=$ticks total=$knownTotal")
                 progress("连播切换 · 返回列表读取下一条")
                 return skip("播放器切换作品 · 上条未确认播完")
             }
+            observeVideo(next)
             time = next.playback
             fraction = next.fraction
         }
@@ -757,14 +801,15 @@ internal class NoteTrial(
         val pager =
             nodes.firstOrNull { horizontal(it, frame.bounds) }
                 ?: if (index != null && back) photo(nodes, frame.bounds) else null
-        val seek = nodes.any { it.className.toString().endsWith("SeekBar") }
+        val bars = nodes.filter { it.className.toString().endsWith("SeekBar") }
+        val seek = bars.isNotEmpty()
         val standalone = snapshot.labels.any { TrialPolicy.imageIndex(setOf(it)) == index && it.matches(PAGE_LABEL) }
         val anchored = back && !seek && index != null && standalone
         val kind = TrialPolicy.kind(snapshot.labels, pager != null || anchored, seek)
         android.util.Log.i("TideTrial", "kind=$kind explicit=${explicit != null} region=${pager != null} back=$back")
         if (kind == DetailKind.UNKNOWN || (!back && pager == null && !seek && explicit == null)) return null
         val playback = if (kind == DetailKind.VIDEO) readTime(nodes) else null
-        val range = nodes.singleOrNull { it.className.toString().endsWith("SeekBar") }?.rangeInfo
+        val range = bars.singleOrNull()?.rangeInfo
         val fraction =
             range?.let {
                 if (it.max > it.min && it.current in it.min..it.max) (it.current - it.min) / (it.max - it.min) else null
@@ -781,7 +826,23 @@ internal class NoteTrial(
             explicit != null && !seek && screen in setOf(Screen.UNKNOWN, Screen.IMAGE) &&
                 frame.reason != Reason.READY && "推荐页" !in snapshot.labels
         val key = if (kind == DetailKind.VIDEO) VideoIdentity.key(snapshot.labels) else null
-        return Detail(kind, pager, index, playback, fraction, area, frame.id, Rect(frame.bounds), explicitAlbum, key)
+        val detail =
+            Detail(
+                kind, pager, index, playback, fraction, area, frame.id, Rect(frame.bounds), explicitAlbum, key,
+            )
+        if (kind != DetailKind.VIDEO) return detail
+        val state =
+            when {
+                snapshot.labels.any { it in setOf("缓冲中", "加载中", "正在加载") } -> "loadingHint"
+                "暂停播放" in snapshot.labels -> "pauseControl"
+                "播放视频" in snapshot.labels -> "playControl"
+                else -> "unknown"
+            }
+        return detail.copy(
+            bars = bars.size,
+            hints = snapshot.labels.any { ":" in it || "：" in it || "时长" in it || "秒" in it },
+            playerState = state,
+        )
     }
 
     private fun albumArea(
