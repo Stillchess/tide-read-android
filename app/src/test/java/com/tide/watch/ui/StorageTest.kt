@@ -33,6 +33,24 @@ class StorageTest {
     }
 
     @Test
+    fun checkpointNeverReopensOrRollsBackATask() =
+        runBlocking {
+            val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), TideDatabase::class.java).build()
+            useDatabase(db) {
+                val dao = it.dao()
+                dao.saveTask(TaskEntity(1L, 1L, "浏览中", demo = false, swipes = 3))
+                dao.checkpoint(1L, 30L)
+                dao.checkpoint(1L, 15L)
+                val active = dao.recent(0L).single()
+                assertEquals(30L, active.watchSeconds)
+                assertEquals(3, active.swipes)
+                dao.closeInterrupted(42L)
+                dao.checkpoint(1L, 45L)
+                assertEquals(active.copy(ended = 42L, state = "运行中断"), dao.recent(0L).single())
+            }
+        }
+
+    @Test
     fun preferencesRoundTrip() {
         runBlocking {
             val config =

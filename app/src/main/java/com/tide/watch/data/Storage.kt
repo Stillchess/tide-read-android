@@ -205,6 +205,15 @@ internal interface TideDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveTask(task: TaskEntity)
 
+    @Query(
+        "UPDATE TaskEntity SET watchSeconds = MAX(watchSeconds, :seconds) " +
+            "WHERE id = :id AND demo = 0 AND ended IS NULL",
+    )
+    suspend fun checkpoint(
+        id: Long,
+        seconds: Long,
+    )
+
     @Query("SELECT * FROM TaskEntity WHERE demo=0 AND started >= :start AND started < :end")
     suspend fun range(
         start: Long,

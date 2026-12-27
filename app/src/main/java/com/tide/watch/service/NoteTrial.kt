@@ -20,6 +20,7 @@ import java.security.MessageDigest
 
 private data class Card(
     val key: String?,
+    val retryKey: String,
     val node: AccessibilityNodeInfo?,
     val area: Rect,
     val media: DetailKind,
@@ -56,8 +57,27 @@ internal class NoteTrial(
     private var requestedTab = ""
     private var canRecover = false
     private var sourceWindow = -1
+    private var openedWindow = -1
+    private var fallback: SearchFallback? = null
+    private val albumComments = AlbumComments()
+    private val failed = FailedCovers()
+    private var pendingKey: String? = null
 
-    fun alignSearch(frame: Reading): Boolean {
+    fun deferCurrent() {
+        pendingKey?.let(failed::remember)
+    }
+
+    fun listReady() {
+        fallback = null
+        albumComments.clear()
+        canRecover = false
+        openedWindow = -1
+        pendingKey = null
+    }
+
+    fun alignSearch(frame: Reading): Boolean = readNodes { alignTab(frame) }
+
+    private fun alignTab(frame: Reading): Boolean {
         val term = reader.searchTerm
         if (term.isBlank() || frame.reason != Reason.READY) return false
         val tabs =
@@ -96,7 +116,7 @@ internal class NoteTrial(
     suspend fun run(window: Int): String {
         incomplete = null
         android.util.Log.i("TideTrial", "allImages=${strategy.allImages} fullVideo=${strategy.fullVideo}")
-        canRecover = false
+        listReady()
         sourceWindow = window
         reader.rememberSource(window)
         emptyReason = "未找到可确认的笔记封面"
@@ -104,7 +124,7 @@ internal class NoteTrial(
         if (!service.serviceMayResume(strategy) || !ready()) return "任务已暂停"
         val current =
             cards(window).firstOrNull {
-                it.key == card.key && it.area == card.area
+                it.retryKey == card.retryKey && it.area == card.area
             } ?: return "列表已变化"
         val opened =
             if (current.node != null) {
@@ -113,11 +133,20 @@ internal class NoteTrial(
                 service.tapCover(current.area, window)
             }
         android.util.Log.i("TideTrial", "coverGesture=${current.node == null} opened=$opened")
-        if (!opened) return "封面未能打开"
+        if (!opened) {
+            if (ready()) failed.remember(current.retryKey)
+            return "封面未能打开"
+        }
         canRecover = true
+        pendingKey = current.retryKey
         reader.beforeOpeningNote()
         progress("正在识别笔记")
-        val detail = waitForDetail() ?: return "详情未确认"
+        val detail = waitForDetail()
+        if (detail == null) {
+            failed.remember(current.retryKey)
+            android.util.Log.i("TideTrial", "coverDeferred=true window=$openedWindow")
+            return "详情未确认"
+        }
         return watchAndReturn(detail, window, card.key, current.duration)
     }
 
@@ -160,7 +189,8 @@ internal class NoteTrial(
         }
         val readBody = !skipped && detail.kind == DetailKind.IMAGE
         val knownNote = readBody && detail.windowId >= 0 && detail.windowId == service.noteActivityWindow
-        val commentsChanged = readBody && !readComments(detail.windowId)
+        albumComments.clear()
+        val commentsChanged = readBody && !readComments(detail.windowId, album = detail.explicitAlbum)
         if (!ready() || !service.serviceMayResume(strategy) || !ready()) return "等待重新识别"
         if (readBody) {
             android.util.Log.i(
@@ -175,9 +205,11 @@ internal class NoteTrial(
             return "已停留，窗口发生变化"
         }
         if (!sameDetail(current, detail) && !(readBody && commentWindow(current, knownNote))) return "已停留，页面已变化"
+        albumComments.clear()
         canRecover = false
         if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) return "返回未成功"
         android.util.Log.i("TideTrial", "backSent=true detail=${detail.windowId} source=$window")
+        if (reader.searchTerm.isNotBlank()) fallback = SearchFallback(window, detail.windowId)
         reader.awaitSearchReturn(window)
         repeat(POLLS) {
             delay(TICK)
@@ -185,6 +217,7 @@ internal class NoteTrial(
             val list = reader.read(false)
             if (com.tide.watch.engine.CheckPolicy.terminal(list.reason)) return list.reason.message
             if (list.reason == Reason.READY) {
+                fallback = null
                 if (!skipped) key?.let { dao.remember(SeenNoteEntity(it, System.currentTimeMillis())) }
                 return if (skipped) "已跳过并返回" else "单篇完成 · 已返回"
             }
@@ -192,21 +225,80 @@ internal class NoteTrial(
         return "已停留，返回待确认"
     }
 
-    suspend fun recoverKnownPage(): Boolean {
-        if (!canRecover || !service.serviceMayResume(strategy) || !ready()) return false
+    suspend fun reopenSearch(
+        first: Reading,
+        open: (String) -> Boolean,
+    ): Boolean {
+        val pending = fallback ?: return false
+        val term = reader.searchTerm
+        val revision = service.controlRevision
+
+        fun confirmed(frame: Reading): Boolean {
+            val activity = service.noteActivityWindow
+            val snapshot = frame.frame ?: return false
+            return pending.matches(snapshot, frame.reason, frame.id, activity) ||
+                (
+                    frame.id >= 0 && frame.id == activity && frame.reason == Reason.UNKNOWN &&
+                        AlbumComments.safeNote(snapshot) && isDetail(frame)
+                )
+        }
+        if (term.isBlank() || !confirmed(first)) return false
+        delay(TICK)
+        if (!ready() || !service.serviceMayResume(strategy) || revision != service.controlRevision) return false
+        val check = reader.read(false)
+        if (check.id != first.id || reader.searchTerm != term) return false
+        if (!confirmed(check)) return false
+        fallback = null
+        if (!open(term)) return false
+        pendingKey?.let(failed::remember)
+        android.util.Log.i("TideTrial", "oldNoteSearchRequested=true window=${check.id}")
+        return true
+    }
+
+    private fun skipAd(frame: Reading): Boolean {
+        val snapshot = frame.frame ?: return false
+        return openedWindow == frame.id &&
+            AdRecovery.canSkip(snapshot, frame.reason, sourceWindow, frame.id, service.noteActivityWindow)
+    }
+
+    suspend fun recoverKnownPage(resuming: Boolean = false): Boolean {
+        if (!service.serviceMayResume(strategy) || !ready()) return false
         val frame = reader.read(false)
         val snapshot = frame.frame ?: return false
-        if (!PageSafety.canReturn(snapshot, frame.reason)) {
-            if (!PageSafety.adDetail(snapshot, frame.reason)) return false
-            delay(TICK)
-            if (!ready()) return false
-            val check = reader.read(false)
-            if (check.id != frame.id || !PageSafety.adDetail(check.frame ?: return false, check.reason)) return false
+        val revision = service.controlRevision
+        val comments = albumMatch(frame)
+        val ad = canRecover && skipAd(frame)
+        val other = canRecover && !resuming && PageSafety.canReturn(snapshot, frame.reason)
+        if (!comments && !ad && !other) return false
+        delay(TICK)
+        if (!ready() || !service.serviceMayResume(strategy)) return false
+        val check = reader.read(false)
+        if (check.id != frame.id || frame.id < 0 || revision != service.controlRevision) return false
+        if (!ready() || revision != service.controlRevision) return false
+        if (comments) {
+            if (!albumMatch(check)) return false
+        } else if (ad) {
+            if (!skipAd(check)) return false
+        } else if (!PageSafety.canReturn(check.frame ?: return false, check.reason)) {
+            return false
         }
         canRecover = false
+        albumComments.clear()
+        pendingKey?.let(failed::remember)
         if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) return false
         reader.awaitSearchReturn(sourceWindow)
-        record("恢复 · 离开误入页面")
+        val message =
+            when {
+                comments -> "离开已确认的图文评论区"
+                ad -> "跳过含推广标记的详情"
+                else -> "离开误入页面"
+            }
+        progress("$message · 确认列表")
+        record("恢复 · $message")
+        android.util.Log.i(
+            "TideTrial",
+            "recoveryBack=true comments=$comments ad=$ad window=${frame.id} source=$sourceWindow",
+        )
         delay(SECOND)
         return true
     }
@@ -216,11 +308,14 @@ internal class NoteTrial(
         val current = reader.read(false)
         if (current.id != window || inspect(current)?.kind != DetailKind.VIDEO) return false
         val button =
-            current.visibleNodes.singleOrNull { node ->
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
-                node.isClickable && node.isEnabled && rect.centerX() > current.bounds.centerX() &&
-                    listOfNotNull(node.text, node.contentDescription).any { PageSafety.commentButton(it.toString()) }
+            readNodes {
+                current.visibleNodes.singleOrNull { node ->
+                    val rect = Rect()
+                    node.getBoundsInScreen(rect)
+                    val labels = listOfNotNull(node.text, node.contentDescription)
+                    node.isClickable && node.isEnabled && rect.centerX() > current.bounds.centerX() &&
+                        labels.any { PageSafety.commentButton(it.toString()) }
+                }
             } ?: return true
         if (current.frame?.labels?.let(PageSafety::commentSheet) == true) return true
         if (!service.clickNode(button)) return true
@@ -246,14 +341,23 @@ internal class NoteTrial(
             PageSafety.commentSheet(snapshot.labels)
     }
 
+    private fun albumMatch(frame: Reading): Boolean {
+        val snapshot = frame.frame ?: return false
+        return albumComments.matches(snapshot, frame.reason, frame.id, service.noteActivityWindow)
+    }
+
     private fun commentWindow(
         frame: Reading,
         knownNote: Boolean,
     ): Boolean {
         val snapshot = frame.frame ?: return false
         val sameActivity = knownNote && frame.id == service.noteActivityWindow
-        val confirmed = PageSafety.scrolledNote(snapshot, frame.reason, sameActivity)
-        android.util.Log.i("TideTrial", "commentReturn=$confirmed sameActivity=$sameActivity reason=${frame.reason}")
+        val album = albumMatch(frame)
+        val confirmed = album || PageSafety.scrolledNote(snapshot, frame.reason, sameActivity)
+        android.util.Log.i(
+            "TideTrial",
+            "commentReturn=$confirmed album=$album sameActivity=$sameActivity reason=${frame.reason}",
+        )
         return confirmed
     }
 
@@ -319,6 +423,7 @@ internal class NoteTrial(
     private suspend fun readComments(
         window: Int,
         video: Boolean = false,
+        album: Boolean = false,
     ): Boolean {
         val limit = if (video) minOf(strategy.commentDepth, VIDEO_SCROLLS) else strategy.commentDepth
         val flow = ReadingFlow(limit, video)
@@ -331,7 +436,7 @@ internal class NoteTrial(
             if (!video && !commentPage(frame) && !commentWindow(frame, window == service.noteActivityWindow)) {
                 return !moved
             }
-            val step = flow.next(visibleLines(frame))
+            val step = flow.next(readNodes { visibleLines(frame) })
             android.util.Log.i("TideTrial", "reading=$step window=$window")
             val message =
                 when (step.section) {
@@ -353,8 +458,16 @@ internal class NoteTrial(
             if (!step.scroll) continue
             if (!ready() || !service.serviceMayResume(strategy)) return false
             val latest = reader.read(false)
-            if (latest.id != window || (if (video) !videoSheet(latest) else !commentPage(latest))) return false
-            if (!service.scrollComments(latest.bounds)) return false
+            if (latest.id != window) return false
+            if (video && !videoSheet(latest)) return false
+            if (!video && !commentPage(latest) &&
+                !commentWindow(latest, window == service.noteActivityWindow)
+            ) {
+                return false
+            }
+            val revision = service.controlRevision
+            if (!service.scrollComments(latest.bounds) || !ready() || revision != service.controlRevision) return false
+            if (album) albumComments.afterScroll(sourceWindow, window)
             moved = true
             delay(TICK)
         }
@@ -381,6 +494,7 @@ internal class NoteTrial(
     ): Boolean {
         val seconds = strategy.videoSeconds()
         val tracker = PlaybackTracker(strategy.videoCap)
+        val wait = VideoWait(service.watchedMs(), strategy.videoCap)
         val identity = VideoIdentity(detail.videoKey)
         var fraction = detail.fraction
         var time = detail.playback
@@ -420,11 +534,18 @@ internal class NoteTrial(
                     record(result)
                     return true
                 }
-                if (result != null && result.startsWith("视频时长变化")) return unfinished(result)
-                if (ticks >= strategy.videoCap) {
-                    android.util.Log.i("TideTrial", "videoCap=$ticks total=$knownTotal complete=$complete")
-                    if (complete) return unfinished("视频达到上限，未确认播完")
-                    return skip("视频达到时长上限，未确认播完")
+                val changed = result?.startsWith("视频时长变化") == true
+                val activeMs = service.watchedMs()
+                if (changed || wait.expired(activeMs)) {
+                    val elapsed = wait.seconds(activeMs)
+                    android.util.Log.i(
+                        "TideTrial",
+                        "videoSkip=true elapsed=$elapsed changed=$changed total=$knownTotal",
+                    )
+                    pendingKey?.let(failed::remember)
+                    progress("未确认播完 · 跳过当前视频")
+                    val reason = if (changed) "视频时长变化" else "达到单条视频等待上限"
+                    return skip("$reason · 未确认播完，跳过当前视频")
                 }
             } else if (ticks >= seconds) {
                 record("视频按时停留 $seconds 秒")
@@ -445,7 +566,7 @@ internal class NoteTrial(
             }
             if (next == null) return false
             if (next.kind != DetailKind.VIDEO || next.windowId != detail.windowId) return false
-            if (identity.changed(next.videoKey)) {
+            if (identity.changedAfterLoad(next.videoKey, ticks)) {
                 android.util.Log.i("TideTrial", "videoChanged=true returnToList=true ticks=$ticks total=$knownTotal")
                 progress("连播切换 · 返回列表读取下一条")
                 return skip("播放器切换作品 · 上条未确认播完")
@@ -497,8 +618,23 @@ internal class NoteTrial(
                 record("未定位图片区域，保留本页并返回")
                 return true
             }
-            current = turnWithResume(pageNow.copy(swipeArea = area), position)
-                ?: return unfinished("翻页未确认 ${position.first}/${position.second}")
+            val revision = service.controlRevision
+            val next = turnWithResume(pageNow.copy(swipeArea = area), position)
+            if (next == null) {
+                if (stalledPage && ready() && revision == service.controlRevision &&
+                    service.serviceMayResume(strategy)
+                ) {
+                    delay(TICK)
+                    if (!ready() || revision != service.controlRevision) return false
+                    val latest = reader.read(false)
+                    if (unchangedAlbum(latest, pageNow, position)) {
+                        deferCurrent()
+                        return skip("翻页未确认 · 跳过当前图文")
+                    }
+                }
+                return unfinished("翻页未确认 ${position.first}/${position.second}")
+            }
+            current = next
             record("图文翻页已确认")
         }
         return true
@@ -525,21 +661,45 @@ internal class NoteTrial(
         repeat(POLLS) {
             delay(TICK)
             if (!ready()) return null
-            val detail = inspect()
+            val frame = reader.read(false)
+            if (com.tide.watch.engine.CheckPolicy.terminal(frame.reason)) return null
+            val noteWindow = frame.id >= 0 && frame.id == service.noteActivityWindow
+            if (openedWindow < 0 && noteWindow && frame.id != sourceWindow) {
+                openedWindow = frame.id
+            }
+            val detail = inspect(frame)
             if (detail != null) return detail
         }
         return null
+    }
+
+    private var stalledPage = false
+
+    private fun unchangedAlbum(
+        frame: Reading,
+        detail: Detail,
+        index: Pair<Int, Int>,
+    ): Boolean {
+        val snapshot = frame.frame ?: return false
+        if (sourceWindow < 0 || detail.windowId == sourceWindow || frame.id != detail.windowId) return false
+        if (frame.id < 0 || frame.id != service.noteActivityWindow || !detail.explicitAlbum) return false
+        if (!AlbumComments.safeNote(snapshot) || frame.reason !in setOf(Reason.UNKNOWN, Reason.WAIT)) return false
+        val now = inspect(frame) ?: return false
+        return now.explicitAlbum && now.index == index && now.kind == DetailKind.IMAGE
     }
 
     private suspend fun turnWithResume(
         detail: Detail,
         index: Pair<Int, Int>,
     ): Detail? {
+        stalledPage = false
         if (!service.serviceMayResume(strategy) || !ready()) return null
         val next = turn(detail, index)
         if (next != null || !ready()) return next
-        val check = inspect()
+        val frame = reader.read(false)
+        val check = inspect(frame)
         if (check != null && check.windowId == detail.windowId && advanced(check, index)) return check
+        stalledPage = stalledPage && unchangedAlbum(frame, detail, index)
         return null
     }
 
@@ -560,13 +720,16 @@ internal class NoteTrial(
             val fresh = retry.pager ?: return null
             if (!fresh.isScrollable || !fresh.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return null
         }
+        val probe = AlbumTurnProbe(result, index)
         repeat(PAGE_POLLS) {
             delay(PAGE_DELAY)
             if (!ready()) return null
             val next = inspect()
             if (next != null && next.windowId != detail.windowId) return null
             if (next != null && advanced(next, index)) return next
+            probe.observe(next?.takeIf { it.explicitAlbum }?.index)
         }
+        stalledPage = probe.unchanged
         return null
     }
 
@@ -575,7 +738,9 @@ internal class NoteTrial(
         index: Pair<Int, Int>,
     ) = detail.kind == DetailKind.IMAGE && detail.index == Pair(index.first + 1, index.second)
 
-    private fun inspect(frame: Reading = reader.read(false)): Detail? {
+    private fun inspect(frame: Reading = reader.read(false)): Detail? = readNodes { inspectNodes(frame) }
+
+    private fun inspectNodes(frame: Reading): Detail? {
         val snapshot = frame.frame ?: return null
         val nodes = frame.visibleNodes
         val screen = PageRecognizer.recognize(snapshot).screen
@@ -728,6 +893,7 @@ internal class NoteTrial(
                 )
             android.util.Log.i("TideTrial", "candidates=${options.size}")
             for (card in options) {
+                if (card.retryKey in failed) continue
                 if (card.key == null || !dedupe || !dao.wasSeen(card.key)) return card
             }
             if (options.isNotEmpty()) {
@@ -761,7 +927,9 @@ internal class NoteTrial(
         return minimum
     }
 
-    private fun cards(window: Int): List<Card> {
+    private fun cards(window: Int): List<Card> = readNodes { visibleCards(window) }
+
+    private fun visibleCards(window: Int): List<Card> {
         val frame = reader.read(false)
         if (frame.reason != Reason.READY || frame.id != window) return emptyList()
         val visible = frame.visibleNodes
@@ -836,11 +1004,14 @@ internal class NoteTrial(
                         image.width() >= area.width() / 2 && image.height() >= area.height() / 2
                 }
             if (!cover || !TrialPolicy.candidate(labels, excluded.filter { it.isNotBlank() })) return null
-            return Card(null, target, area, media, duration)
+            val text = labels.filter { it.isNotBlank() }.sorted().joinToString("\n")
+            val identity = text.ifBlank { area.flattenToString() }
+            return Card(null, "cover:${identity.hashCode()}", target, area, media, duration)
         }
         if (target != null && result != "READY") return null
         val digest = MessageDigest.getInstance("SHA-256").digest(description.toByteArray())
-        return Card(digest.joinToString("") { "%02x".format(it) }, target, area, media, duration)
+        val key = digest.joinToString("") { "%02x".format(it) }
+        return Card(key, key, target, area, media, duration)
     }
 
     private fun isCover(

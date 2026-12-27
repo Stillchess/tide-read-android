@@ -42,17 +42,6 @@ internal object PageSafety {
 
     fun commentSheet(labels: Set<String>) = labels.any { comments.matches(it.trim()) }
 
-    fun adDetail(
-        snapshot: Snapshot,
-        reason: Reason,
-    ): Boolean {
-        if (reason != Reason.WAIT || PageRecognizer.recognize(snapshot).screen != Screen.AD) return false
-        val labels = snapshot.labels
-        return labels.any { it == "返回" || it == "返回上一页" } &&
-            labels.none { it in setOf("首页", "发现", "搜索", "综合", "搜索结果", "推荐页") } &&
-            TrialPolicy.explicitIndex(labels) != null
-    }
-
     fun canReturn(
         snapshot: Snapshot,
         reason: Reason,

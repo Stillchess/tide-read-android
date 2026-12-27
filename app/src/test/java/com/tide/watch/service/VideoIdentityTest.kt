@@ -8,6 +8,17 @@ import org.junit.Test
 
 class VideoIdentityTest {
     @Test
+    fun delayedInitialCaptionDoesNotEndPlaybackAtThreeSeconds() {
+        val identity = VideoIdentity(1)
+        assertFalse(identity.changedAfterLoad(1, 1))
+        assertFalse(identity.changedAfterLoad(2, 2))
+        assertFalse(identity.changedAfterLoad(2, 3))
+        assertFalse(identity.changedAfterLoad(2, 4))
+        assertFalse(identity.changedAfterLoad(3, 5))
+        assertTrue(identity.changedAfterLoad(3, 6))
+    }
+
+    @Test
     fun changingVideoInSameWindow() {
         val state = VideoIdentity(1)
         assertFalse(state.changed(2))

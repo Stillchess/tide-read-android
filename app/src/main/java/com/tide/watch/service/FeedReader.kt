@@ -1,6 +1,5 @@
 package com.tide.watch.service
 
-import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.graphics.Rect
 import android.os.PowerManager
@@ -11,6 +10,7 @@ import com.tide.watch.engine.CheckPolicy
 import com.tide.watch.engine.FeedCheck
 import com.tide.watch.engine.PageRecognizer
 import com.tide.watch.engine.Reason
+import com.tide.watch.engine.Screen
 import com.tide.watch.engine.SearchReturnProbe
 import com.tide.watch.engine.Snapshot
 
@@ -22,7 +22,7 @@ internal data class Reading(
     val visibleNodes: List<AccessibilityNodeInfo> = emptyList(),
 )
 
-internal class FeedReader(private val service: AccessibilityService) {
+internal class FeedReader(private val service: WatchService) {
     private var pendingReturn: SearchReturnProbe? = null
     private var continuedWindow = -1
     private var source = -1
@@ -52,7 +52,9 @@ internal class FeedReader(private val service: AccessibilityService) {
         continuedWindow = -1
     }
 
-    fun read(starting: Boolean): Reading {
+    fun read(starting: Boolean): Reading = readNodes { snapshot(starting) }
+
+    private fun snapshot(starting: Boolean): Reading {
         val windows = service.windows.sortedByDescending { it.layer }
         val top = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         val locked =
@@ -119,12 +121,16 @@ internal class FeedReader(private val service: AccessibilityService) {
             }
             repeat(node.childCount) { node.getChild(it)?.let(queue::add) }
         }
-        val snapshot = FeedCheck.fromVisibleLabels(PageRecognizer.TARGET, labels, selected, hasList)
-        val raw = PageRecognizer.recognize(snapshot).screen
+        val original = FeedCheck.fromVisibleLabels(PageRecognizer.TARGET, labels, selected, hasList)
+        val raw = PageRecognizer.recognize(original).screen
+        val known = window.id >= 0 && window.id == service.noteActivityWindow
+        val evidence = if (raw == Screen.AD) AdRecovery.classify(original, known) else AdEvidence.NONE
+        if (raw == Screen.AD) Log.i("TideCheck", "adEvidence=$evidence knownNote=$known window=${window.id}")
+        val snapshot = if (evidence == AdEvidence.MENTION) AdRecovery.withoutHint(original) else original
         val screen = FeedCheck.classify(snapshot, hasList)
         val hit = FeedCheck.explain(labels, selected)
         Log.i("TideCheck", "nodeCount=$count raw=$raw screen=$screen list=$hasList $hit")
-        val result = CheckPolicy.reason(screen, screen == com.tide.watch.engine.Screen.FEED && "推荐页" in snapshot.labels)
+        val result = CheckPolicy.reason(screen, screen == Screen.FEED && "推荐页" in snapshot.labels)
         val manualReturn = window.id == source && source >= 0 && continuedWindow != source
         if (manualReturn && pendingReturn == null && hasList && !input && queue.isEmpty() &&
             FeedCheck.returnedSearch(snapshot, hasList, searchTerm)

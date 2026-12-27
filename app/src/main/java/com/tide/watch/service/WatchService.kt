@@ -77,6 +77,7 @@ internal class WatchService : AccessibilityService() {
 
     private fun enterTakeover() {
         if (!paused) {
+            controlRevision++
             stopStay()
             paused = true
             rescan = true
@@ -147,7 +148,8 @@ internal class WatchService : AccessibilityService() {
         render(message)
     }
 
-    private var controlRevision = 0L
+    internal var controlRevision = 0L
+        private set
 
     private fun togglePause() {
         if (!statusFlow.value.running) return
@@ -168,7 +170,7 @@ internal class WatchService : AccessibilityService() {
     private var measuredMs = 0L
     private var activeSince = 0L
 
-    private fun watchedMs() = measuredMs + if (activeSince == 0L) 0L else SystemClock.elapsedRealtime() - activeSince
+    internal fun watchedMs() = measuredMs + if (activeSince == 0L) 0L else SystemClock.elapsedRealtime() - activeSince
 
     private fun actual(
         reason: String,
@@ -315,7 +317,13 @@ internal class WatchService : AccessibilityService() {
                         finish(it)
                         return@launch
                     }
-                    checkResume()
+                    try {
+                        checkResume()
+                    } catch (failure: ReadInterrupted) {
+                        trace("resumeRead=${failure.causeCode}")
+                        takeover.clear()
+                        showProgress("页面读取中断 · 点继续重试")
+                    }
                     if (!statusFlow.value.running) return@launch
                     render(statusFlow.value.message)
                     delay(MILLIS.toLong())
@@ -323,7 +331,29 @@ internal class WatchService : AccessibilityService() {
             }
         val strategy = Strategy(config, Random.Default)
         dao.saveTask(actual("等待内容列表"))
-        browseNotes(config, strategy)
+        val task = session
+        val checkpoint =
+            scope.launch {
+                var saved = 0L
+                while (statusFlow.value.running && session == task) {
+                    delay(CHECKPOINT_MS)
+                    if (!statusFlow.value.running || session != task) break
+                    val seconds = TimeUnit.MILLISECONDS.toSeconds(watchedMs())
+                    if (seconds > saved) {
+                        try {
+                            dao.checkpoint(task, seconds)
+                            saved = seconds
+                        } catch (failure: android.database.sqlite.SQLiteException) {
+                            trace("checkpointFailure=${failure.javaClass.simpleName}")
+                        }
+                    }
+                }
+            }
+        try {
+            browseNotes(config, strategy)
+        } finally {
+            checkpoint.cancel()
+        }
     }
 
     private fun checkResume() {
@@ -439,7 +469,13 @@ internal class WatchService : AccessibilityService() {
         strategy: Strategy,
     ) {
         val excluded = dao.keywords().filter { it.excluded }.map { it.word }
-        val trial = NoteTrial(this, reader, strategy, excluded, config.dedupe, ::trialReady, ::showProgress, ::record)
+        val guard = BrowseGuard()
+        val watchdog = ReadingWatchdog(READ_TIMEOUT + strategy.commentMs, SystemClock::elapsedRealtime)
+        val report: (String) -> Unit = { message ->
+            watchdog.pulse()
+            if (!paused && !rescan) showProgress(message)
+        }
+        val trial = NoteTrial(this, reader, strategy, excluded, config.dedupe, ::trialReady, report, ::record)
         val plan = BrowsePlan(continuous = true)
         val cycle = SearchCycle(config.rotationTerms, config.searchTerm, config.rotateEvery)
         var retriedSearch = false
@@ -447,125 +483,151 @@ internal class WatchService : AccessibilityService() {
         record(if (config.searchTerm.isEmpty()) "开始连续浏览" else "开始搜索浏览")
         while (statusFlow.value.running) {
             while (paused || controls.touching) delay(POLL_MS)
-            val recovering = rescan
-            rescan = false
-            val first = if (recovering) resumeReading() else awaitFeed(count == 0 && plan.completed == 0)
-            if (recovering) {
-                plan.scrolled()
-                record("恢复 · 重新识别当前页")
-            }
-            if (first.reason == Reason.PAUSED || paused || rescan) continue
-            val route = if (recovering) resumeRoute(first) else ResumeRoute.NONE
-            if (route != ResumeRoute.NONE) {
-                val allowed = serviceMayResume(strategy)
-                if (paused || rescan) continue
-                if (allowed && redirects.add(route) && redirect(first)) {
-                    rescan = true
+            guard.sync(controlRevision)
+            val revision = controlRevision
+            try {
+                val recovering = rescan
+                rescan = false
+                val first = if (recovering) resumeReading() else awaitFeed(count == 0 && plan.completed == 0)
+                if (recovering) {
+                    plan.scrolled()
+                    record("恢复 · 重新识别当前页")
+                }
+                if (first.reason == Reason.PAUSED || paused || rescan) continue
+                val route = if (recovering) resumeRoute(first) else ResumeRoute.NONE
+                if (route != ResumeRoute.NONE) {
+                    val allowed = serviceMayResume(strategy)
+                    if (paused || rescan) continue
+                    if (allowed && redirects.add(route) && redirect(first)) {
+                        rescan = true
+                        continue
+                    }
+                    if (paused || rescan) continue
+                    redirects.clear()
+                    waitForUser("未能恢复原页面 · 点继续重试")
                     continue
                 }
-                if (paused || rescan) continue
                 redirects.clear()
-                waitForUser("未能恢复原页面 · 点继续重试")
-                continue
-            }
-            redirects.clear()
-            val page = Recovery.decide(first.reason, recovering && trial.isDetail(first))
-            when (page) {
-                Recovery.STOP -> {
-                    finish(first.reason.message)
+                val page = Recovery.decide(first.reason, recovering && trial.isDetail(first))
+                when (page) {
+                    Recovery.STOP -> {
+                        finish(first.reason.message)
+                        return
+                    }
+                    Recovery.WAIT -> {
+                        if (recovering && !retriedSearch && trial.reopenSearch(first, ::openSearch)) {
+                            retriedSearch = true
+                            plan.scrolled()
+                            showProgress("恢复搜索列表")
+                            delay(MILLIS.toLong())
+                            continue
+                        }
+                        if (recovering && trial.recoverKnownPage(resuming = true)) {
+                            rescan = true
+                            continue
+                        }
+                        if (paused || rescan) continue
+                        if (first.reason == Reason.NO_ROOT) {
+                            if (retryRead(guard, "noRoot", revision)) rescan = true
+                            continue
+                        }
+                        waitForUser(recoveryHint(first))
+                        continue
+                    }
+                    else -> Unit
+                }
+                if (page == Recovery.LIST) trial.listReady()
+                val resumeNote = page == Recovery.DETAIL
+                val gate = CheckPolicy.gate(strategy.gate(LocalTime.now()))
+                if (gate == Reason.QUIET) {
+                    rescan = true
+                    stopStay()
+                    showProgress("夜间静默中")
+                    delay(QUIET_POLL)
+                    continue
+                }
+                if (gate != Reason.READY) {
+                    finish(gate.message)
                     return
                 }
-                Recovery.WAIT -> {
-                    waitForUser("请回列表再点继续")
-                    continue
-                }
-                else -> Unit
-            }
-            val resumeNote = page == Recovery.DETAIL
-            val gate = CheckPolicy.gate(strategy.gate(LocalTime.now()))
-            if (gate == Reason.QUIET) {
-                rescan = true
-                stopStay()
-                showProgress("夜间静默中")
-                delay(QUIET_POLL)
-                continue
-            }
-            if (gate != Reason.READY) {
-                finish(gate.message)
-                return
-            }
-            if (paused || rescan) continue
-            if (!resumeNote && trialReady() && trial.alignSearch(first)) {
-                record("切换搜索分类")
-                delay(MILLIS.toLong())
-                continue
-            }
-            if (plan.needsSwipe) {
-                val result = execute(first)
                 if (paused || rescan) continue
-                if (result == Reason.CANCELLED) {
-                    waitForUser("手势中断 · 点继续")
+                if (!resumeNote && trialReady() && trial.alignSearch(first)) {
+                    record("切换搜索分类")
+                    delay(MILLIS.toLong())
                     continue
                 }
-                if (result == Reason.PAUSED) continue
-                if (result != Reason.READY) {
-                    if (result == Reason.VERIFY || result == Reason.LOCKED) {
-                        finish(result.message)
-                        return
-                    }
-                    waitForUser("列表变化 · 点继续")
-                    continue
-                }
-                count++
-                reader.afterSearchScroll(first.id)
-                plan.scrolled()
-                dao.saveTask(actual("连续浏览"))
-                delay((strategy.interval() * MILLIS).toLong())
-                record("列表上滑 $count 次 · 滚动事件 $scrollCount 次")
-                scrollStart = 0L
-                stopStay()
-            } else {
-                showProgress("浏览第 ${plan.completed + 1} 篇")
-                val termAtStart = reader.searchTerm
-                val initialMs = measuredMs
-                val result = if (resumeNote) trial.resumeDetail(first.id) else trial.run(first.id)
-                trace("result=$result paused=$paused rescan=$rescan completed=${plan.completed}")
-                if (paused || rescan) continue
-                if (!plan.accept(result)) {
-                    record(result)
-                    if (trial.recoverKnownPage()) {
-                        rescan = true
-                        continue
-                    }
-                    val current = reader.read(false)
-                    if (current.reason == Reason.VERIFY || current.reason == Reason.LOCKED) {
-                        finish(current.reason.message)
-                        return
-                    }
-                    val reason = CheckPolicy.gate(strategy.gate(LocalTime.now()))
+                if (plan.needsSwipe) {
+                    val result = execute(first)
                     if (paused || rescan) continue
-                    if (reason == Reason.QUIET) {
-                        rescan = true
-                        stopStay()
-                        showProgress("夜间静默中")
-                        delay(QUIET_POLL)
+                    if (result == Reason.CANCELLED) {
+                        waitForUser("手势中断 · 点继续")
                         continue
                     }
-                    if (reason != Reason.READY) {
-                        finish(reason.message)
-                        return
-                    }
-                    if (current.reason == Reason.READY) {
-                        plan.scrolled()
-                        record("恢复 · 已回到列表")
-                        delay(POLL_MS)
+                    if (result == Reason.PAUSED) continue
+                    if (result != Reason.READY) {
+                        if (result == Reason.CHANGED || result == Reason.REJECTED) {
+                            if (retryRead(guard, result.name, revision)) rescan = true
+                            continue
+                        }
+                        if (result == Reason.VERIFY || result == Reason.LOCKED) {
+                            finish(result.message)
+                            return
+                        }
+                        waitForUser("列表变化 · 点继续")
                         continue
                     }
-                    val term = reader.searchTerm
-                    if (!retriedSearch && result == "已停留，返回待确认" && term.isNotBlank() && trialReady()) {
-                        val check = reader.read(false)
-                        if (check.id == current.id && check.id >= 0 && check.id == noteActivityWindow &&
-                            check.reason == Reason.UNKNOWN && trial.isDetail(check) && openSearch(term)
+                    count++
+                    reader.afterSearchScroll(first.id)
+                    plan.scrolled()
+                    dao.saveTask(actual("连续浏览"))
+                    delay((strategy.interval() * MILLIS).toLong())
+                    record("列表上滑 $count 次 · 滚动事件 $scrollCount 次")
+                    scrollStart = 0L
+                    stopStay()
+                } else {
+                    showProgress("浏览第 ${plan.completed + 1} 篇")
+                    val termAtStart = reader.searchTerm
+                    val initialMs = measuredMs
+                    val result =
+                        watchdog.monitor({ paused || rescan || controls.touching }) {
+                            if (resumeNote) trial.resumeDetail(first.id) else trial.run(first.id)
+                        }
+                    trace("result=$result paused=$paused rescan=$rescan completed=${plan.completed}")
+                    if (paused || rescan) continue
+                    if (!plan.accept(result)) {
+                        record(result)
+                        if (!retryRead(guard, "note", revision)) continue
+                        if (trial.recoverKnownPage()) {
+                            rescan = true
+                            continue
+                        }
+                        val current = reader.read(false)
+                        if (current.reason == Reason.VERIFY || current.reason == Reason.LOCKED) {
+                            finish(current.reason.message)
+                            return
+                        }
+                        val reason = CheckPolicy.gate(strategy.gate(LocalTime.now()))
+                        if (paused || rescan) continue
+                        if (reason == Reason.QUIET) {
+                            rescan = true
+                            stopStay()
+                            showProgress("夜间静默中")
+                            delay(QUIET_POLL)
+                            continue
+                        }
+                        if (reason != Reason.READY) {
+                            finish(reason.message)
+                            return
+                        }
+                        if (current.reason == Reason.READY) {
+                            trial.deferCurrent()
+                            plan.scrolled()
+                            record("恢复 · 已回到列表")
+                            delay(POLL_MS)
+                            continue
+                        }
+                        if (!retriedSearch && result == "已停留，返回待确认" &&
+                            trial.reopenSearch(current, ::openSearch)
                         ) {
                             retriedSearch = true
                             plan.scrolled()
@@ -574,60 +636,102 @@ internal class WatchService : AccessibilityService() {
                             delay(MILLIS.toLong())
                             continue
                         }
-                    }
-                    val prompt = if (result == "已停留，返回待确认") "请回搜索或推荐列表后点继续" else "页面变化 · 点继续"
-                    val recovery = resumeRoute(current)
-                    trace("interruptedRoute=$recovery window=${current.id} reason=${current.reason}")
-                    if (recovery != ResumeRoute.NONE && !paused && !rescan) {
-                        rescan = true
+                        if (paused || rescan) continue
+                        val prompt = if (result == "已停留，返回待确认") "请回搜索或推荐列表后点继续" else "页面变化 · 点继续"
+                        val recovery = resumeRoute(current)
+                        trace("interruptedRoute=$recovery window=${current.id} reason=${current.reason}")
+                        if (recovery != ResumeRoute.NONE && !paused && !rescan) {
+                            rescan = true
+                            continue
+                        }
+                        waitForUser(recoveryHint(current, prompt))
                         continue
                     }
-                    if (result.startsWith("视频达到上限")) {
-                        waitForUser("未确认播完 · 请检查视频上限")
-                    } else {
-                        waitForUser(prompt)
+                    if (result == "单篇完成 · 已返回" || result == "已跳过并返回") {
+                        retriedSearch = false
+                        guard.reset()
+                    } else if (guard.listStuck(first.id, first.frame?.labels.hashCode())) {
+                        trace("listStuck=true")
+                        waitForUser("列表多次未变化 · 请检查后继续")
+                        continue
                     }
-                    continue
-                }
-                if (result == "单篇完成 · 已返回" || result == "已跳过并返回") retriedSearch = false
-                if (result == "单篇完成 · 已返回") {
-                    if (termAtStart.isNotBlank()) {
-                        dao.completeWord(
-                            termAtStart,
-                            (measuredMs - initialMs).coerceAtLeast(0L) / MILLIS.toDouble(),
-                            if (trial.completedType == "完成视频") 1.0 else 0.0,
-                        )
+                    if (result == "单篇完成 · 已返回") {
+                        if (termAtStart.isNotBlank()) {
+                            dao.completeWord(
+                                termAtStart,
+                                (measuredMs - initialMs).coerceAtLeast(0L) / MILLIS.toDouble(),
+                                if (trial.completedType == "完成视频") 1.0 else 0.0,
+                            )
+                        }
+                        record("已浏览 ${plan.completed} 篇")
+                        record(trial.completedType)
                     }
-                    record("已浏览 ${plan.completed} 篇")
-                    record(trial.completedType)
-                }
-                val next = cycle.next(result)
-                if (next != null && serviceMayResume(strategy) && trialReady() &&
-                    reader.read(false).reason == Reason.READY
-                ) {
-                    if (!openSearch(next)) {
-                        finish("切换搜索词失败")
-                        return
+                    val next = cycle.next(result)
+                    if (next != null && serviceMayResume(strategy) && trialReady() &&
+                        reader.read(false).reason == Reason.READY
+                    ) {
+                        if (!openSearch(next)) {
+                            finish("切换搜索词失败")
+                            return
+                        }
+                        plan.scrolled()
+                        record("已请求切换搜索词")
+                        showProgress("切换搜索词")
+                        delay(MILLIS.toLong())
                     }
-                    plan.scrolled()
-                    record("已请求切换搜索词")
-                    showProgress("切换搜索词")
-                    delay(MILLIS.toLong())
+                    dao.saveTask(actual("已浏览 ${plan.completed} 篇"))
                 }
-                dao.saveTask(actual("已浏览 ${plan.completed} 篇"))
+            } catch (failure: ReadInterrupted) {
+                stopStay()
+                scrollStart = 0L
+                if (!retryRead(guard, failure.causeCode, revision)) continue
+                trial.deferCurrent()
+                rescan = true
             }
         }
     }
 
+    private suspend fun retryRead(
+        guard: BrowseGuard,
+        cause: String,
+        revision: Long,
+    ): Boolean {
+        stopStay()
+        if (revision != controlRevision || !trialReady()) return false
+        val wait = guard.retryDelay()
+        trace("recoveryCause=$cause retryMs=$wait")
+        if (wait == null) {
+            record("连续恢复失败 · 已暂停")
+            if (revision == controlRevision && trialReady()) waitForUser("连续恢复失败 · 请检查页面后继续")
+            return false
+        }
+        showProgress("重新确认当前页面")
+        delay(wait)
+        return revision == controlRevision && trialReady()
+    }
+
     internal fun serviceMayResume(strategy: Strategy): Boolean =
         CheckPolicy.gate(strategy.gate(LocalTime.now())) == Reason.READY
+
+    private fun recoveryHint(
+        frame: Reading,
+        fallback: String = "请回列表再点继续",
+    ): String {
+        val screen = frame.frame?.let { PageRecognizer.recognize(it).screen }
+        return when {
+            frame.reason == Reason.INPUT -> "请收起键盘后点继续"
+            screen == Screen.AD -> "含推广标记 · 请返回原列表后继续"
+            reader.searchTerm.isNotBlank() && frame.reason == Reason.UNKNOWN -> "请回原关键词搜索结果后继续"
+            else -> fallback
+        }
+    }
 
     private suspend fun resumeReading(): Reading {
         var current = reader.read(false)
         repeat(REDIRECT_POLLS) {
             if (current.reason !in setOf(Reason.UNKNOWN, Reason.WAIT, Reason.NO_ROOT)) return current
             if (paused || rescan || controls.touching || resumeRoute(current) != ResumeRoute.NONE) return current
-            if (current.id == noteActivityWindow && current.id >= 0) return current
+            if (current.id == noteActivityWindow && current.id >= 0 && it >= 2) return current
             delay(POLL_MS)
             if (paused || rescan) return current
             current = reader.read(false)
@@ -789,7 +893,7 @@ internal class WatchService : AccessibilityService() {
     internal fun clickNode(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
         if (paused || rescan || controls.touching || !statusFlow.value.running) return false
         val at = SystemClock.uptimeMillis()
-        val clicked = node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+        val clicked = readNodes { node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) }
         if (clicked) takeover.nodeClick(at)
         return clicked
     }
@@ -817,6 +921,8 @@ internal class WatchService : AccessibilityService() {
         }
 
     companion object {
+        private const val READ_TIMEOUT = 30000L
+        private const val CHECKPOINT_MS = 15000L
         private const val REDIRECT_POLLS = 8
         private const val QUIET_POLL = 30000L
         private const val TAP_MS = 85L
