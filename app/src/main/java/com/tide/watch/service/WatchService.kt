@@ -236,7 +236,7 @@ internal class WatchService : AccessibilityService() {
     }
 
     private fun stopActive() {
-        finish("手动停止")
+        finish("手动停止", manual = true)
     }
 
     private fun showProgress(message: String) {
@@ -244,8 +244,12 @@ internal class WatchService : AccessibilityService() {
         render(message)
     }
 
-    internal var controlRevision = 0L
-        private set
+    internal val readingTimer = ReadingTimer()
+    internal var controlRevision: Long
+        get() = readingTimer.revision
+        private set(value) {
+            readingTimer.revision = value
+        }
 
     private fun togglePause(started: Long = 0L) {
         if (!statusFlow.value.running) return
@@ -357,9 +361,15 @@ internal class WatchService : AccessibilityService() {
         super.onDestroy()
     }
 
+    internal var activeDetail = ResumeProbe()
+        private set
+    private var previousDetail: ResumeProbe? = null
+
     private fun start(config: WatchConfig) {
         if (job?.isActive == true) return
         homeRequest?.cancel()
+        previousDetail = activeDetail
+        activeDetail = ResumeProbe()
         rescan = false
         requestedAt = 0L
         takeover = Takeover(config.resumeSeconds)
@@ -604,7 +614,8 @@ internal class WatchService : AccessibilityService() {
             try {
                 val recovering = rescan
                 rescan = false
-                val first = if (recovering) resumeReading(trial) else awaitFeed(count == 0 && plan.completed == 0)
+                val starting = count == 0 && plan.completed == 0
+                val first = if (recovering) resumeReading(trial) else awaitFeed(starting, strategy)
                 if (recovering) {
                     plan.scrolled()
                     record("恢复 · 重新识别当前页")
@@ -647,12 +658,15 @@ internal class WatchService : AccessibilityService() {
                             if (retryRead(guard, "noRoot", revision)) rescan = true
                             continue
                         }
+                        val screen = first.frame?.let { PageRecognizer.recognize(it).screen }
+                        trace("unresolved=$screen/${first.reason} id=${first.id} note=$noteActivityWindow")
                         waitForUser(recoveryHint(first))
                         continue
                     }
                     else -> Unit
                 }
                 if (page == Recovery.LIST) {
+                    previousDetail = null
                     trial.listReady()
                     if (recovering) resumed("LIST")
                 }
@@ -709,7 +723,7 @@ internal class WatchService : AccessibilityService() {
                     val initialMs = measuredMs
                     val result =
                         watchdog.monitor({ paused || rescan || controls.touching }) {
-                            if (resumeNote) trial.resumeDetail(first.id) else trial.run(first)
+                            if (resumeNote) trial.resumeDetail(first) else trial.run(first)
                         }
                     trace("result=$result paused=$paused rescan=$rescan completed=${plan.completed}")
                     if (paused || rescan) continue
@@ -890,11 +904,15 @@ internal class WatchService : AccessibilityService() {
         dao.record(AuditLogEntity(System.currentTimeMillis(), session, message, kind))
     }
 
-    private fun finish(reason: String) {
+    private fun finish(
+        reason: String,
+        manual: Boolean = false,
+    ) {
         if (!statusFlow.value.running) return
         Log.i("TideTrial", "finish=$reason swipes=$count")
         val result = "$reason · 已上滑 $count 次"
         statusFlow.value = CheckStatus(true, false, result)
+        homeRequest?.cancel()
         returnRequest?.cancel()
         ticker?.cancel()
         usage?.apply {
@@ -903,13 +921,43 @@ internal class WatchService : AccessibilityService() {
         }
         usage = null
         render(result, true)
-        controls.result()
+        controls.finish(manual)
         job?.cancel()
         val storage = (application as TideApp).storage
         storage.finishActual(actual(reason, System.currentTimeMillis()), result)
     }
 
-    private suspend fun awaitFeed(starting: Boolean): Reading {
+    private suspend fun leavePreviousDetail(
+        frame: Reading,
+        strategy: Strategy,
+    ): Boolean {
+        val prior = previousDetail ?: return false
+
+        fun matches(page: Reading): Boolean {
+            val snapshot = page.frame ?: return false
+            val seek = readNodes { page.bars.isNotEmpty() }
+            return prior.matches(page.id, page.reason, snapshot, seek) ||
+                prior.comments(page.id, noteActivityWindow, page.reason, snapshot, seek)
+        }
+
+        if (!matches(frame)) return false
+        val revision = controlRevision
+        delay(RETURN_POLL)
+        if (!serviceMayResume(strategy) || !trialReady() || revision != controlRevision) return false
+        val latest = reader.read(false)
+        if (latest.id != frame.id || !matches(latest) || controls.touching) return false
+        previousDetail = null
+        val term = reader.searchTerm
+        val sent = if (term.isBlank()) performGlobalAction(GLOBAL_ACTION_BACK) else openSearch(term)
+        trace("previousDetail=${frame.id} sent=$sent search=${term.isNotBlank()}")
+        if (sent) showProgress("已切换任务 · 正在返回列表")
+        return sent
+    }
+
+    private suspend fun awaitFeed(
+        starting: Boolean,
+        strategy: Strategy,
+    ): Reading {
         val deadline = SystemClock.elapsedRealtime() + WAIT_MS
         var awaitingLaunch = starting
         var last = Reading(Reason.NO_ROOT)
@@ -925,7 +973,7 @@ internal class WatchService : AccessibilityService() {
             val reason = last.reason
             trace("firstAccepted=${reason == Reason.READY} reason=$reason")
             if (reason == Reason.READY || CheckPolicy.terminal(reason)) return last
-            showProgress(reason.message)
+            if (!starting || !leavePreviousDetail(last, strategy)) showProgress(reason.message)
             delay(POLL_MS)
         } while (SystemClock.elapsedRealtime() < deadline)
         trace("pageTimeout=true reason=${last.reason}")
@@ -1095,7 +1143,7 @@ internal class WatchService : AccessibilityService() {
         }
 
         fun stopCheck() {
-            instance?.finish("手动停止")
+            instance?.stopActive()
         }
     }
 }

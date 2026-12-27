@@ -35,6 +35,33 @@ class ResumeProbeTest {
     }
 
     @Test
+    fun manualCommentsWithoutPagerNeedTheSameImageActivity() {
+        val comments = image.copy(labels = setOf("回复", "展开回复", "说点什么..."))
+        probe.remember(2167, DetailKind.IMAGE)
+        assertTrue(probe.comments(2167, 2167, Reason.UNKNOWN, comments, false))
+        assertTrue(probe.comments(2167, 2167, Reason.UNKNOWN, image.copy(labels = setOf("展开回复")), false))
+        assertFalse(probe.comments(2167, -1, Reason.UNKNOWN, comments, false))
+        assertFalse(probe.comments(2168, 2168, Reason.UNKNOWN, comments, false))
+        assertFalse(probe.comments(2167, 2167, Reason.UNKNOWN, comments, true))
+        assertFalse(probe.comments(2167, 2167, Reason.UNKNOWN, image, false))
+        probe.remember(2167, DetailKind.VIDEO)
+        assertFalse(probe.comments(2167, 2167, Reason.UNKNOWN, comments, false))
+    }
+
+    @Test
+    fun manualCommentsCannotOverrideInputOrNavigation() {
+        probe.remember(2167, DetailKind.IMAGE)
+        val comments = image.copy(labels = setOf("回复"))
+        for (reason in listOf(Reason.INPUT, Reason.VERIFY, Reason.LOCKED, Reason.READY, Reason.SYSTEM)) {
+            assertFalse(probe.comments(2167, 2167, reason, comments, false))
+        }
+        for (label in listOf("登录", "发送", "确认订单", "首页", "用户主页", "第3张，共8张")) {
+            val blocked = comments.copy(labels = comments.labels + label)
+            assertFalse(probe.comments(2167, 2167, Reason.UNKNOWN, blocked, false))
+        }
+    }
+
+    @Test
     fun noShortcutOnUnsafeFrames() {
         probe.remember(2112, DetailKind.VIDEO)
         for (reason in listOf(Reason.INPUT, Reason.READY, Reason.VERIFY, Reason.SYSTEM, Reason.LOCKED)) {

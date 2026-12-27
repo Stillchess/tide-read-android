@@ -30,18 +30,25 @@ internal class AlbumComments {
             clear()
             return false
         }
-        if (reason != Reason.UNKNOWN || PageRecognizer.recognize(snapshot).screen != Screen.UNKNOWN) return false
-        if (!safeNote(snapshot)) return false
-        val labels = snapshot.labels
-        return PageSafety.scrolledNote(snapshot, reason, true) ||
-            labels.any {
-                it == "展开回复" || it.startsWith("回复 ") || it.startsWith("回复@") ||
-                    it.startsWith("暂无评论") || it.contains("没有更多评论") ||
-                    (it != "评论" && PageSafety.commentButton(it))
-            }
+        return recognizable(snapshot, reason)
     }
 
     companion object {
+        fun recognizable(
+            snapshot: Snapshot,
+            reason: Reason,
+        ): Boolean {
+            if (reason != Reason.UNKNOWN || PageRecognizer.recognize(snapshot).screen != Screen.UNKNOWN) return false
+            if (!safeNote(snapshot)) return false
+            val labels = snapshot.labels
+            return PageSafety.scrolledNote(snapshot, reason, true) ||
+                labels.any {
+                    it == "展开回复" || it.startsWith("回复 ") || it.startsWith("回复@") ||
+                        it.startsWith("暂无评论") || it.contains("没有更多评论") ||
+                        (it != "评论" && PageSafety.commentButton(it))
+                }
+        }
+
         fun safeNote(snapshot: Snapshot): Boolean =
             snapshot.app == PageRecognizer.TARGET &&
                 snapshot.labels.isNotEmpty() &&

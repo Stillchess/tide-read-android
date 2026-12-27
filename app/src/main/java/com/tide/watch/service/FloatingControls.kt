@@ -113,7 +113,11 @@ internal class FloatingControls(
         if (redraw) view.invalidate()
     }
 
-    fun result() {
+    fun finish(manual: Boolean) {
+        if (manual) {
+            close()
+            return
+        }
         resize(false)
         view.postDelayed(remove, RESULT_MS)
     }

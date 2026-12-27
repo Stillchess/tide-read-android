@@ -41,6 +41,17 @@ internal class ResumeProbe {
         }
     }
 
+    fun comments(
+        id: Int,
+        activity: Int,
+        reason: Reason,
+        frame: Snapshot?,
+        seek: Boolean,
+    ): Boolean {
+        if (kind != DetailKind.IMAGE || id < 0 || id != window || id != activity || seek || frame == null) return false
+        return TrialPolicy.explicitIndex(frame.labels) == null && AlbumComments.recognizable(frame, reason)
+    }
+
     private companion object {
         val blockers =
             setOf(

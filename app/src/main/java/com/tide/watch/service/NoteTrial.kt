@@ -70,11 +70,18 @@ internal class NoteTrial(
     private val coverCache = VideoCoverCache()
     private var lastKind = DetailKind.UNKNOWN
     private var lastIndex: Pair<Int, Int>? = null
-    private val resumeProbe = ResumeProbe()
+    private val resumeProbe = service.activeDetail
+
+    private fun priorComments(frame: Reading): Boolean =
+        readNodes {
+            val activity = service.noteActivityWindow
+            resumeProbe.comments(frame.id, activity, frame.reason, frame.frame, frame.bars.isNotEmpty())
+        }
 
     fun matchesPrior(frame: Reading): Boolean =
         readNodes {
-            resumeProbe.matches(frame.id, frame.reason, frame.frame, frame.bars.isNotEmpty())
+            resumeProbe.matches(frame.id, frame.reason, frame.frame, frame.bars.isNotEmpty()) ||
+                priorComments(frame)
         }
 
     private var resumedDetail = false
@@ -172,17 +179,38 @@ internal class NoteTrial(
     }
 
     fun isDetail(frame: Reading): Boolean =
-        frame.reason in setOf(Reason.UNKNOWN, Reason.WAIT) && inspect(frame)?.windowId == frame.id
+        frame.reason in setOf(Reason.UNKNOWN, Reason.WAIT) &&
+            (priorComments(frame) || inspect(frame)?.windowId == frame.id)
 
-    suspend fun resumeDetail(window: Int): String {
+    suspend fun resumeDetail(first: Reading): String {
+        val window = first.id
         resumedDetail = true
         canRecover = false
         incomplete = null
         if (!service.serviceMayResume(strategy) || !ready()) return "恢复等待"
-        val detail = inspect() ?: return "页面待确认"
+        val fresh = reader.read(false)
+        if (fresh.id != window) return "窗口变化"
+        if (priorComments(first) && priorComments(fresh)) return resumeComments(window)
+        val detail = inspect(fresh) ?: return "页面待确认"
         if (detail.windowId != window) return "窗口变化"
         val cached = coverCache.restore(window, detail.caption)
         return watchAndReturn(detail, sourceWindow.takeIf { it >= 0 } ?: window, null, cached)
+    }
+
+    private suspend fun resumeComments(window: Int): String {
+        service.resumed("COMMENTS")
+        albumComments.afterScroll(sourceWindow, window)
+        if (strategy.commentDepth > 0) readComments(window, album = true)
+        if (!ready() || !service.serviceMayResume(strategy)) return "等待重新识别"
+        val revision = service.controlRevision
+        repeat(2) {
+            if (it > 0) delay(TICK)
+            if (!ready() || revision != service.controlRevision) return "等待重新识别"
+            val frame = reader.read(false)
+            if (frame.id != window || !priorComments(frame)) return "评论区已变化"
+        }
+        pendingKey?.let(failed::remember)
+        return returnToList(window, sourceWindow, null, true)
     }
 
     private suspend fun watchAndReturn(
@@ -230,11 +258,20 @@ internal class NoteTrial(
             return "已停留，窗口发生变化"
         }
         if (!sameDetail(current, detail) && !(readBody && commentWindow(current, knownNote))) return "已停留，页面已变化"
+        return returnToList(detail.windowId, window, key, skipped)
+    }
+
+    private suspend fun returnToList(
+        detailId: Int,
+        window: Int,
+        key: String?,
+        skipped: Boolean,
+    ): String {
         albumComments.clear()
         canRecover = false
         if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) return "返回未成功"
-        android.util.Log.i("TideTrial", "backSent=true detail=${detail.windowId} source=$window")
-        if (reader.searchTerm.isNotBlank()) fallback = SearchFallback(window, detail.windowId)
+        android.util.Log.i("TideTrial", "backSent=true detail=$detailId source=$window")
+        if (reader.searchTerm.isNotBlank()) fallback = SearchFallback(window, detailId)
         reader.awaitSearchReturn(window)
         repeat(POLLS) {
             delay(TICK)
@@ -473,7 +510,8 @@ internal class NoteTrial(
             progress(message)
             service.beginStay()
             try {
-                delay(if (step.section == Section.COMMENTS) strategy.commentMs else BODY_MS)
+                val duration = if (step.section == Section.COMMENTS) strategy.commentMs else BODY_MS
+                if (!service.readingTimer.awaitStay(duration)) return false
             } finally {
                 service.stopStay()
             }
@@ -615,7 +653,7 @@ internal class NoteTrial(
             }
             if (!ready() || !service.serviceMayResume(strategy)) return false
             service.beginStay()
-            delay(SECOND)
+            if (!service.readingTimer.awaitStay(SECOND)) return false
             ticks++
             if (!ready()) return false
             val frame = reader.read(false)
@@ -656,7 +694,7 @@ internal class NoteTrial(
                 if (fresh.index != null) current = fresh
                 progress(index?.let { "图文 ${it.first}/${it.second} 张" } ?: "图文 · 页数未知")
                 service.beginStay()
-                delay(SECOND)
+                if (!service.readingTimer.awaitStay(SECOND)) return false
             }
             viewed++
             val position = index
