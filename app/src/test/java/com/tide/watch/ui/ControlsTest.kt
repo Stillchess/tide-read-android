@@ -12,8 +12,33 @@ import org.junit.Test
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [35], application = android.app.Application::class)
 class ControlsTest {
+    init {
+        // The Compose test manifest is debug-only. Register the host only in Robolectric's package manager.
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val host = android.content.ComponentName(app, androidx.activity.ComponentActivity::class.java)
+        org.robolectric.Shadows.shadowOf(app.packageManager).addActivityIfNotPresent(host)
+    }
+
     @get:Rule
     val compose = createComposeRule()
+
+    @Test
+    fun interactionFilterShowsTitleAndPendingSeparately() {
+        val model = DemoModel()
+        val like = com.tide.watch.data.AuditLogEntity(1, 1, "已点赞 · 图文 · #abcd1234\n暖色书房", "互动", 1)
+        val pending = like.copy(id = 2, action = "收藏待核实 · 视频 · #abcd1234\n小城日落")
+        model.logs = kotlinx.coroutines.flow.flowOf(listOf(like.copy(kind = "动作", action = "浏览结束")))
+        model.interactionLogs = kotlinx.coroutines.flow.flowOf(listOf(like, pending))
+        compose.setContent { TideTheme { androidx.compose.foundation.layout.Column { LogScreen(model) } } }
+        compose.onNodeWithText("互动").performClick()
+        compose.onNodeWithText("已点赞").assertExists()
+        compose.onNodeWithText("暖色书房").assertExists()
+        compose.onNodeWithText("收藏待核实").assertExists()
+        compose.onNodeWithText("小城日落").assertExists()
+        compose.onNodeWithText("浏览结束").assertDoesNotExist()
+        compose.onNodeWithText("全部").performClick()
+        compose.onNodeWithText("浏览结束").assertExists()
+    }
 
     @Test
     fun largeLogOnlyComposesVisibleRowsAndFiltersAllRecords() {

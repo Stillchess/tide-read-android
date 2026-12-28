@@ -1,6 +1,27 @@
 package com.tide.watch.domain
 
+internal data class InteractionRules(
+    val unlocked: Boolean = false,
+    val automatic: Boolean = false,
+    val visualCheck: Boolean = false,
+    val fiveSeconds: Boolean = true,
+    val requireMatch: Boolean = true,
+    val cooldown: Int = 45,
+    val likePercent: Int = 15,
+    val favoritePercent: Int = 5,
+    val likeLimit: Int = 30,
+    val favoriteLimit: Int = 10,
+    val direct: Boolean = false,
+    val combo: Boolean = true,
+    val cooldownMax: Int = cooldown,
+    val excluded: List<String> = emptyList(),
+    val terms: List<String> = emptyList(),
+) {
+    fun hourlySlots() = 7200 / (cooldown.coerceIn(10, 300) + maxOf(cooldown, cooldownMax).coerceIn(10, 300))
+}
+
 internal data class WatchConfig(
+    val interactions: InteractionRules = InteractionRules(),
     val rotationTerms: List<String> = emptyList(),
     val rotateEvery: Int = 5,
     val resumeSeconds: Int = 0,
@@ -26,6 +47,11 @@ internal data class WatchConfig(
     val imagePageStayMaxSec: Int = 6,
     val autoPlayPause: Boolean = true,
     val allImages: Boolean = true,
+    val heartVision: Boolean = false,
+    val likeEnabled: Boolean = false,
+    val favoriteEnabled: Boolean = false,
+    val commentAssistEnabled: Boolean = false,
+    val followEnabled: Boolean = false,
     val fullVideo: Boolean = true,
     val quietStart: String = "23:00",
     val quietEnd: String = "07:00",

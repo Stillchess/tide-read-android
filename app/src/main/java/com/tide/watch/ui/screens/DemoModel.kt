@@ -41,6 +41,7 @@ internal class DemoModel : ViewModel() {
         if (loaded) return
         runCatching {
             target.restore(this)
+            interactionLogs = target.repository.dao.interactionLogs()
             logs =
                 target.repository.dao.logs().stateIn(
                     viewModelScope,
@@ -53,6 +54,7 @@ internal class DemoModel : ViewModel() {
     }
 
     var storageError by mutableStateOf(false)
+    var interactionLogs: Flow<List<AuditLogEntity>> = flowOf(emptyList())
     var logs: Flow<List<AuditLogEntity>> = flowOf(emptyList())
 
     private fun save() {

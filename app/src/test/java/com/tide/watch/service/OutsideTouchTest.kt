@@ -5,6 +5,33 @@ import org.junit.Test
 
 class OutsideTouchTest {
     @Test
+    fun interactionEchoDoesNotPauseAndNextTouchStartsCountdown() {
+        val state = Takeover(10)
+        state.nodeClick(2000)
+        assertFalse(state.outside(2001, interacting = true))
+        assertFalse(state.active)
+        assertTrue(state.outside(2002, interacting = true))
+        assertTrue(state.active)
+        assertEquals(10L, state.remaining(2002))
+        assertEquals(0L, state.remaining(12002))
+        state.clear()
+        state.nodeClick(15000)
+        assertTrue(state.down(15001))
+        assertNull(state.remaining(30000))
+        state.up(31000)
+        assertEquals(0L, state.remaining(41000))
+    }
+
+    @Test
+    fun interactionNeverSuppressesUnrelatedOutsideOrForcesManualResume() {
+        val state = Takeover(0)
+        state.nodeClick(2000)
+        assertTrue(state.outside(2040, interacting = true))
+        assertTrue(state.active)
+        assertNull(state.remaining(20000))
+    }
+
+    @Test
     fun startupAndTenSecondIdle() {
         val state = Takeover(10)
         state.start(5000)

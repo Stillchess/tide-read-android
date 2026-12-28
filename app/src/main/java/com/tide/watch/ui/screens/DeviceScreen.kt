@@ -62,7 +62,8 @@ internal fun DeviceScreen(model: DemoModel) {
             val settings = android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
             runCatching { context.startActivity(android.content.Intent(settings)) }
         }
-        TideRow("点赞、收藏与发布", "未启用")
+        TideRow("点赞与收藏", "任务设置中独立开启")
+        TideRow("评论发布", "未启用")
     }
     TideBanner("小米设备可在系统设置的应用管理中检查自启动和省电策略。切换系统设置前请先暂停任务。")
 }

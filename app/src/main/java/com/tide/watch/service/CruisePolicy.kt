@@ -55,7 +55,21 @@ internal class Takeover(private val seconds: Int) {
         lastGesture = at
     }
 
-    fun outside(at: Long): Boolean {
+    fun outside(
+        at: Long,
+        interacting: Boolean = false,
+    ): Boolean {
+        if (interacting && !active) {
+            // A node action can echo once through the overlay. Real TOUCH_INTERACTION_START still wins.
+            if (at - lastClick in 0L until INTERACTION_ECHO_MS) {
+                lastClick = -CLICK_MS
+                return false
+            }
+            if (held || at < startedAt) return false
+            active = true
+            if (timed) release = at + seconds * SECOND
+            return true
+        }
         if (!active && startedAt >= 0 && at < startedAt + STARTUP_MS) return false
         if (!active && at - lastClick in 0L until CLICK_MS) {
             lastClick = -CLICK_MS
@@ -93,6 +107,7 @@ internal class Takeover(private val seconds: Int) {
         const val SELF_MS = 950L
         const val STARTUP_MS = 1500L
         const val CLICK_MS = 150L
+        const val INTERACTION_ECHO_MS = 40L
         const val SECOND = 1000L
     }
 }

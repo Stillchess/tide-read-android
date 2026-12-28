@@ -11,6 +11,7 @@ internal class FloatingControls(
     stop: () -> Unit,
     outside: (Long) -> Unit,
     home: () -> Unit,
+    like: () -> Unit = {},
 ) {
     private val manager = service.getSystemService(WindowManager::class.java)
     private val view = TidePanel(service)
@@ -40,6 +41,7 @@ internal class FloatingControls(
                 1 -> resize(!view.ball)
                 2 -> stop()
                 3 -> home()
+                4 -> like()
             }
         }
         view.drag = { x, pos, release ->
@@ -75,6 +77,7 @@ internal class FloatingControls(
         view.invalidate()
     }
 
+    val collapsed get() = view.ball
     val touching get() = view.touching && view.isAttachedToWindow
 
     fun collapse() {

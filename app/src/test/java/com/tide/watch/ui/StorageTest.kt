@@ -33,6 +33,25 @@ class StorageTest {
     }
 
     @Test
+    fun interactionQueryIncludesLegacyRequestsBeyondLatestGeneralLogs() =
+        runBlocking {
+            val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), TideDatabase::class.java).build()
+            useDatabase(db) {
+                val dao = it.dao()
+                val old = com.tide.watch.data.AuditLogEntity(1, 1, "互动 · 点赞 · OUTCOME_UNKNOWN · CONTROL_CHANGED")
+                dao.record(old)
+                dao.record(old.copy(action = "互动 · 点赞 · OUTCOME_UNKNOWN · PERSISTED_UNKNOWN"))
+                dao.record(old.copy(action = "互动 · 收藏 · CONFIRMED · ACTIVE"))
+                dao.record(old.copy(action = "已点赞 · 图文\n小家", kind = "互动"))
+                repeat(500) { dao.record(old.copy(action = "只读 · 点赞 · PREVIEW_ONLY · MANUAL")) }
+                val rows = dao.interactionLogs().first()
+                assertEquals(3, rows.size)
+                assertEquals(old.action, rows.last().action)
+                assertEquals("互动", rows.first().kind)
+            }
+        }
+
+    @Test
     fun checkpointNeverReopensOrRollsBackATask() =
         runBlocking {
             val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), TideDatabase::class.java).build()

@@ -21,6 +21,8 @@ import java.security.MessageDigest
 private data class Card(
     val key: String?,
     val retryKey: String,
+    val summary: String,
+    val evidence: Set<String>,
     val node: AccessibilityNodeInfo?,
     val area: Rect,
     val media: DetailKind,
@@ -59,6 +61,7 @@ internal class NoteTrial(
     var completedType = ""
         private set
     private var requestedTab = ""
+    private var evidence = emptySet<String>()
     private var canRecover = false
     private var sourceWindow = -1
     private var openedWindow = -1
@@ -71,6 +74,7 @@ internal class NoteTrial(
     private var lastKind = DetailKind.UNKNOWN
     private var lastIndex: Pair<Int, Int>? = null
     private val resumeProbe = service.activeDetail
+    private var playingWindow = -1
 
     private fun priorComments(frame: Reading): Boolean =
         readNodes {
@@ -91,6 +95,7 @@ internal class NoteTrial(
     }
 
     fun listReady() {
+        playingWindow = -1
         resumeProbe.remember(-1, DetailKind.UNKNOWN)
         coverCache.clear()
         resumedDetail = false
@@ -165,6 +170,7 @@ internal class NoteTrial(
             return "封面未能打开"
         }
         canRecover = true
+        evidence = current.evidence
         pendingKey = current.retryKey
         reader.beforeOpeningNote()
         progress("正在识别笔记")
@@ -175,7 +181,7 @@ internal class NoteTrial(
             return "详情未确认"
         }
         val cover = if (card.duration == null || current.duration == card.duration) current.duration else null
-        return watchAndReturn(detail, window, card.key, cover)
+        return watchAndReturn(detail, window, card.key, cover, current.summary)
     }
 
     fun isDetail(frame: Reading): Boolean =
@@ -218,13 +224,23 @@ internal class NoteTrial(
         window: Int,
         key: String?,
         coverDuration: Int? = null,
+        summary: String = "",
     ): String {
+        playingWindow = if (detail.kind == DetailKind.VIDEO) detail.windowId else -1
         resumeProbe.remember(detail.windowId, detail.kind)
         if (resumedDetail) service.resumed(detail.kind.name)
         val message = if (detail.kind == DetailKind.VIDEO) "视频" else "图文"
         completedType = "完成$message"
         record("确认$message")
         skipped = false
+        val start = service.watchedMs()
+        val revision = service.controlRevision
+        val interactions = service.exitInteractions?.takeUnless { resumedDetail }
+        val identity =
+            interactions?.let {
+                val entry = reader.read(false)
+                if (entry.id == detail.windowId) readNodes { NoteIdentity.capture(entry, detail.kind) } else null
+            }
         val success =
             try {
                 when {
@@ -258,6 +274,48 @@ internal class NoteTrial(
             return "已停留，窗口发生变化"
         }
         if (!sameDetail(current, detail) && !(readBody && commentWindow(current, knownNote))) return "已停留，页面已变化"
+        if (interactions != null && !skipped && !commentsChanged && service.interactionReady(revision)) {
+            val dwell = service.watchedMs() - start
+            val source = interactions.policy.match(evidence, identity?.content.orEmpty())
+            val scrolled = knownNote && detail.explicitAlbum && albumMatch(current)
+            val note = CompletedNote(detail.windowId, detail.kind, identity, dwell, source, revision, scrolled)
+            val check =
+                try {
+                    readNodes { note.rejection(current, service.noteActivityWindow) } ?: "OK"
+                } catch (failure: ReadInterrupted) {
+                    failure.causeCode
+                }
+            interactions.run(note.copy(initialCheck = check), summary)
+            if (!interactions.readOnly) {
+                if (!ready() || !service.interactionReady(revision)) return "等待重新识别"
+                val after = reader.read(false)
+                val labels = after.frame?.labels.orEmpty()
+                val changed =
+                    interactions.sentOnNote &&
+                        (
+                            readNodes { note.rejection(after, service.noteActivityWindow) != null } ||
+                                labels.any { "收藏夹" in it }
+                        )
+                if (changed) {
+                    service.waitForUser("互动后页面变化 · 请确认后继续")
+                    return "互动后页面变化"
+                }
+                if (after.id != detail.windowId || after.reason !in setOf(Reason.UNKNOWN, Reason.WAIT)) {
+                    return "互动后窗口变化"
+                }
+                if (!sameDetail(after, detail) && !(readBody && commentWindow(after, knownNote))) {
+                    return "互动后页面变化"
+                }
+            }
+        }
+        if (!ready() || revision != service.controlRevision) return "等待重新识别"
+        if (interactions != null && !interactions.sentOnNote) {
+            val last = reader.read(false)
+            if (last.id != detail.windowId || last.reason !in setOf(Reason.UNKNOWN, Reason.WAIT)) {
+                return "互动后窗口变化"
+            }
+            if (!sameDetail(last, detail) && !(readBody && commentWindow(last, knownNote))) return "互动后页面变化"
+        }
         return returnToList(detail.windowId, window, key, skipped)
     }
 
@@ -604,6 +662,7 @@ internal class NoteTrial(
         val cover = coverDuration
         val goalPercent = strategy.videoPercent
         android.util.Log.i("TideTrial", "videoCover=$cover full=${strategy.fullVideo} goal=$goalPercent")
+        var mediaFrame: Reading? = null
         val complete = strategy.fullVideo && strategy.videoPercent == 0
         while (true) {
             if (time != null && !logged) {
@@ -653,11 +712,12 @@ internal class NoteTrial(
             }
             if (!ready() || !service.serviceMayResume(strategy)) return false
             service.beginStay()
-            if (!service.readingTimer.awaitStay(SECOND)) return false
+            if (!service.mediaStay(SECOND, DetailKind.VIDEO, mediaFrame)) return false
             ticks++
             if (!ready()) return false
             val frame = reader.read(false)
             val next = inspect(frame)
+            mediaFrame = if (next == null) null else frame
             if (next == null && complete) {
                 if (frame.id != detail.windowId || frame.reason != Reason.UNKNOWN) return false
                 time = null
@@ -687,14 +747,15 @@ internal class NoteTrial(
             var index = current.index
             repeat(strategy.imageSeconds()) {
                 if (!ready() || !service.serviceMayResume(strategy)) return false
-                val fresh = inspect() ?: return false
+                val mediaFrame = reader.read(false)
+                val fresh = inspect(mediaFrame) ?: return false
                 if (fresh.kind != DetailKind.IMAGE || fresh.windowId != current.windowId) return false
                 if (index != null && fresh.index != null && fresh.index != index) return false
                 index = index ?: fresh.index
                 if (fresh.index != null) current = fresh
                 progress(index?.let { "图文 ${it.first}/${it.second} 张" } ?: "图文 · 页数未知")
                 service.beginStay()
-                if (!service.readingTimer.awaitStay(SECOND)) return false
+                if (!service.mediaStay(SECOND, DetailKind.IMAGE, mediaFrame)) return false
             }
             viewed++
             val position = index
@@ -865,13 +926,18 @@ internal class NoteTrial(
         val anchored =
             back && !seek && index != null &&
                 snapshot.labels.any { it.matches(PAGE_LABEL) && TrialPolicy.imageIndex(setOf(it)) == index }
-        val kind = TrialPolicy.kind(snapshot.labels, pager != null || anchored, seek, explicit, index)
+        val rail =
+            !seek && playingWindow >= 0 && frame.id == playingWindow &&
+                screen in setOf(Screen.UNKNOWN, Screen.VIDEO) && pager == null && index == null &&
+                !PageSafety.commentSheet(snapshot.labels) && LikePolicy.safe(snapshot.labels) &&
+                LikeAssist(readOnly = true).hasVideoRail(frame)
+        val kind = TrialPolicy.kind(snapshot.labels, pager != null || anchored, seek || rail, explicit, index)
         if (kind != lastKind || index != lastIndex) {
             android.util.Log.i("TideTrial", "kind=$kind index=$index explicit=${explicit != null} back=$back")
             lastKind = kind
             lastIndex = index
         }
-        if (kind == DetailKind.UNKNOWN || (!back && pager == null && !seek && explicit == null)) return null
+        if (kind == DetailKind.UNKNOWN || (!back && pager == null && !seek && !rail && explicit == null)) return null
         val playback = if (kind == DetailKind.VIDEO) readTime(nodes, bars.singleOrNull()) else null
         val range = bars.singleOrNull()?.rangeInfo
         val fraction =
@@ -1133,6 +1199,12 @@ internal class NoteTrial(
             android.util.Log.i("TideTrial", "mergedEligible=$ok")
             if (!ok) return null
         }
+        val summary =
+            if (service.exitInteractions?.readOnly == false) {
+                InteractionHistory.cover(description, labels)
+            } else {
+                ""
+            }
         if (description == null) {
             if (target == null) return null
             val cover =
@@ -1145,12 +1217,12 @@ internal class NoteTrial(
             if (!cover || !TrialPolicy.candidate(labels, excluded.filter { it.isNotBlank() })) return null
             val text = labels.filter { it.isNotBlank() }.sorted().joinToString("\n")
             val identity = text.ifBlank { area.flattenToString() }
-            return Card(null, "cover:${identity.hashCode()}", target, area, media, duration)
+            return Card(null, "cover:${identity.hashCode()}", summary, labels, target, area, media, duration)
         }
         if (target != null && result != "READY") return null
         val digest = MessageDigest.getInstance("SHA-256").digest(description.toByteArray())
         val key = digest.joinToString("") { "%02x".format(it) }
-        return Card(key, key, target, area, media, duration)
+        return Card(key, key, summary, labels, target, area, media, duration)
     }
 
     private fun isCover(

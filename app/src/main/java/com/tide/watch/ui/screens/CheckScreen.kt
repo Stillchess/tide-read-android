@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tide.watch.domain.InteractionRules
 import com.tide.watch.engine.PageRecognizer
 import com.tide.watch.service.WatchService
 import com.tide.watch.ui.components.*
@@ -55,6 +56,10 @@ internal fun CheckScreen(
         remember(model.library.words) {
             model.library.words.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         }
+    val ledger =
+        remember(context) {
+            com.tide.watch.service.InteractionLedger(context.getSharedPreferences("interactions", 0))
+        }
     val prefs = remember(context) { context.getSharedPreferences("task_preferences", 0) }
     var source by rememberSaveable { mutableIntStateOf(if (search) 1 else prefs.getInt("source", 0)) }
     var index by rememberSaveable { mutableIntStateOf(0) }
@@ -74,7 +79,30 @@ internal fun CheckScreen(
     var dwell by rememberSaveable { mutableIntStateOf(prefs.getInt("dwell", 35)) }
     var rotate by rememberSaveable { mutableStateOf(prefs.getBoolean("rotate", false)) }
     var every by rememberSaveable { mutableIntStateOf(prefs.getInt("every", 5)) }
-    var automatic by rememberSaveable { mutableStateOf(prefs.getBoolean("automatic", false)) }
+    var vision by rememberSaveable { mutableStateOf(prefs.getBoolean("heartVision", false)) }
+    var like by rememberSaveable { mutableStateOf(prefs.getBoolean("likeEnabled", false)) }
+    var collect by rememberSaveable { mutableStateOf(prefs.getBoolean("collectEnabled", false)) }
+    val track = model.content.track
+    val legacy = prefs.contains("cooldown") && !prefs.contains("direct")
+    val low = prefs.getInt("cooldown", 20).coerceIn(10, 300)
+    var rules by remember(track) {
+        mutableStateOf(
+            InteractionRules(
+                visualCheck = prefs.getBoolean("visualCheck", false),
+                fiveSeconds = prefs.getBoolean("fiveSeconds", true),
+                requireMatch = prefs.getBoolean("requireMatch", true),
+                cooldown = low,
+                cooldownMax = prefs.getInt("cooldownMax", if (legacy) low else 35).coerceIn(low, 300),
+                direct = prefs.getBoolean("direct", !legacy),
+                combo = prefs.getBoolean("combo", true),
+                likePercent = prefs.getInt("likePercent", 15),
+                favoritePercent = prefs.getInt("favoritePercent", 5),
+                likeLimit = prefs.getInt("likeLimit", 30),
+                favoriteLimit = prefs.getInt("favoriteLimit", 10),
+            ),
+        )
+    }
+    var autoResume by rememberSaveable { mutableStateOf(prefs.getBoolean("automatic", false)) }
     var idle by rememberSaveable { mutableIntStateOf(prefs.getInt("idle", 25)) }
     var error by remember { mutableStateOf("") }
     val term = if (source == 0) "" else terms.getOrNull(index) ?: terms.firstOrNull().orEmpty()
@@ -197,9 +225,50 @@ internal fun CheckScreen(
                     }
                     Text("未确认播完时不计入完整观看。评论入口不明确时跳过。", color = Ink2, fontSize = 12.sp)
                 }
-                ExpandableCard("人工接管", if (automatic) "等待 $idle 秒自动恢复" else "关闭自动恢复") {
-                    ToggleRow("停止触摸后自动继续", automatic) { automatic = it }
-                    if (automatic) {
+                val summary =
+                    when {
+                        !rules.unlocked || (!like && !collect) -> "已关闭"
+                        vision -> "只读测试"
+                        rules.automatic -> "自动 · 阅读完成后"
+                        else -> "逐项确认"
+                    }
+                ExpandableCard("互动设置", summary) {
+                    val today = ledger.today()
+                    TideRow("今日已确认", "点赞 ${today.likes} · 收藏 ${today.saves}")
+                    if (today.unknownLikes + today.unknownSaves > 0) {
+                        TideRow("结果未知 · 已占额度", "点赞 ${today.unknownLikes} · 收藏 ${today.unknownSaves}")
+                    }
+                    ToggleRow("允许本次任务互动", rules.unlocked) {
+                        rules = rules.copy(unlocked = it, automatic = false)
+                    }
+                    if (rules.unlocked) {
+                        ToggleRow("点赞", like) { like = it }
+                        ToggleRow("收藏", collect) { collect = it }
+                        ToggleRow("只读测试 · 不点击", vision) {
+                            vision = it
+                            rules = rules.copy(automatic = false)
+                        }
+                        if (vision) {
+                            Text("只读模式记录按钮状态，不执行点赞或收藏。", color = Ink2, fontSize = 12.sp)
+                        }
+                        InteractionOptions(rules, vision) { rules = it }
+                        if ((like || collect) && android.os.Build.VERSION.SDK_INT >= 34) {
+                            if (!vision) {
+                                ToggleRow("用图标复核点赞和收藏", rules.visualCheck) {
+                                    rules = rules.copy(visualCheck = it)
+                                }
+                            }
+                            Text(
+                                "只读测试或图标复核会按需截取小红书窗口，本机分析爱心和星标，不保存或上传。",
+                                color = Ink2,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+                ExpandableCard("人工接管", if (autoResume) "等待 $idle 秒自动恢复" else "关闭自动恢复") {
+                    ToggleRow("停止触摸后自动继续", autoResume) { autoResume = it }
+                    if (autoResume) {
                         TideRow("等待时间", "$idle 秒")
                         StrategySlider(idle.toFloat(), { idle = it.toInt() }, valueRange = 10f..120f)
                     }
@@ -215,17 +284,29 @@ internal fun CheckScreen(
                 if (error.isNotEmpty()) Text(error, color = Crimson)
                 TideButton("开始持续浏览", enabled = ready) {
                     prefs.edit().putInt("source", source)
+                        .putBoolean("likeEnabled", like).putBoolean("collectEnabled", collect)
+                        .putBoolean("visualCheck", rules.visualCheck)
+                        .putBoolean("heartVision", vision).putBoolean("fiveSeconds", rules.fiveSeconds)
+                        .putBoolean("requireMatch", rules.requireMatch).putInt("cooldown", rules.cooldown)
+                        .putBoolean("direct", rules.direct).putBoolean("combo", rules.combo)
+                        .putInt("cooldownMax", rules.cooldownMax)
+                        .putInt("likePercent", rules.likePercent).putInt("favoritePercent", rules.favoritePercent)
+                        .putInt("likeLimit", rules.likeLimit).putInt("favoriteLimit", rules.favoriteLimit)
                         .putInt("share", share).putInt("mode", mode).putInt("cap", cap).putInt("dwell", dwell)
                         .putInt("videoRatio", videoRatio).putInt("imageRatio", imageRatio)
                         .putInt("photos", photos).putInt("movies", movies).putInt("segments", depth)
                         .putBoolean("rotate", rotate).putInt("every", every)
-                        .putBoolean("automatic", automatic).putInt("idle", idle).apply()
+                        .putBoolean("automatic", autoResume).putInt("idle", idle).apply()
                     val config =
                         model.snapshot().copy(
+                            interactions = rules.copy(terms = terms, excluded = model.library.excluded),
+                            likeEnabled = rules.unlocked && like,
+                            favoriteEnabled = rules.unlocked && collect,
+                            heartVision = rules.unlocked && vision,
                             searchTerm = term,
                             rotationTerms = if (rotate && source == 1) terms else emptyList(),
                             rotateEvery = every,
-                            resumeSeconds = if (automatic) idle else 0,
+                            resumeSeconds = if (autoResume) idle else 0,
                             mode = mode,
                             videoShare = share,
                             videoCap = cap,
@@ -249,6 +330,7 @@ internal fun CheckScreen(
                                 Intent(Intent.ACTION_VIEW, uri).setPackage(PageRecognizer.TARGET)
                             }
                         context.startActivity(intent)
+                        rules = rules.copy(unlocked = false, automatic = false)
                         WatchService.begin(config)
                     }.onFailure { error = "无法打开小红书，请检查启动权限" }
                 }
@@ -318,4 +400,52 @@ private fun ExpandableCard(
             },
         )
     }
+}
+
+@Composable
+private fun InteractionOptions(
+    rules: InteractionRules,
+    preview: Boolean,
+    update: (InteractionRules) -> Unit,
+) {
+    ToggleRow("看满 5 秒", rules.fiveSeconds) { update(rules.copy(fiveSeconds = it)) }
+    ToggleRow("只与赛道相关的作品互动", rules.requireMatch) { update(rules.copy(requireMatch = it)) }
+    if (rules.requireMatch) {
+        Text("根据当前赛道和关键词自动联想，匹配封面和正文。排除词优先。", color = Ink2, fontSize = 12.sp)
+    }
+    if (!preview) ToggleRow("本次自动互动", rules.automatic) { update(rules.copy(automatic = it)) }
+    if (rules.automatic || preview) {
+        TideSegmented(listOf("达标直点", "概率抽样"), if (rules.direct) 0 else 1) { update(rules.copy(direct = it == 0)) }
+        if (!preview) {
+            Text("阅读结束后可能直接点赞或收藏，不再逐篇询问。平台可能限制账号。", color = Crimson, fontSize = 12.sp)
+        }
+        if (!rules.direct) {
+            InteractionValue("点赞概率", rules.likePercent, 0f..100f, "%") { update(rules.copy(likePercent = it)) }
+            InteractionValue("收藏概率", rules.favoritePercent, 0f..100f, "%") { update(rules.copy(favoritePercent = it)) }
+        }
+    } else {
+        Text("阅读后在悬浮窗逐项确认，5 秒未操作则跳过。", color = Ink2, fontSize = 12.sp)
+    }
+    ToggleRow("同篇先赞后藏", rules.combo) { update(rules.copy(combo = it)) }
+    InteractionValue("跨篇最短冷却", rules.cooldown, 10f..300f, " 秒") {
+        update(rules.copy(cooldown = it, cooldownMax = maxOf(it, rules.cooldownMax)))
+    }
+    InteractionValue("跨篇最长冷却", rules.cooldownMax, 10f..300f, " 秒") {
+        update(rules.copy(cooldownMax = it, cooldown = minOf(it, rules.cooldown)))
+    }
+    Text("仅按平均冷却估算，每小时最多约 ${rules.hourlySlots()} 篇。实际还受阅读时长、匹配和额度限制。", fontSize = 12.sp, color = Ink2)
+    InteractionValue("每日点赞上限", rules.likeLimit, 0f..100f, " 次") { update(rules.copy(likeLimit = it)) }
+    InteractionValue("每日收藏上限", rules.favoriteLimit, 0f..100f, " 次") { update(rules.copy(favoriteLimit = it)) }
+}
+
+@Composable
+private fun InteractionValue(
+    name: String,
+    value: Int,
+    range: ClosedFloatingPointRange<Float>,
+    suffix: String,
+    update: (Int) -> Unit,
+) {
+    TideRow(name, "$value$suffix")
+    StrategySlider(value.toFloat(), { update(it.toInt()) }, valueRange = range)
 }

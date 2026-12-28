@@ -8,6 +8,30 @@ import org.junit.Test
 
 class ResumeRouteTest {
     @Test
+    fun identifiedCommerceOnlyReturnsFromSafeTargetWindows() {
+        val goods = ResumeRoute.activity("com.xingin.commercial.goodsdetail.v2.activity.GoodsDetailActivityV2")
+        val live = ResumeRoute.activity("com.xingin.alpha.audience.v2.AlphaAudienceActivityV2")
+        val page = Snapshot(PageRecognizer.TARGET, setOf("1/6", "加入购物车", "立即购买"))
+        assertEquals(ResumeRoute.GOODS, ResumeRoute.choose(page, Reason.UNKNOWN, true, goods))
+        assertEquals(
+            ResumeRoute.AUDIENCE,
+            ResumeRoute.choose(page.copy(labels = setOf("直播中")), Reason.WAIT, false, live),
+        )
+        assertEquals(ResumeRoute.NONE, ResumeRoute.choose(page, Reason.UNKNOWN, true))
+        assertEquals(ResumeRoute.NONE, ResumeRoute.activity("other.GoodsDetailActivityV2"))
+        for (route in listOf(goods, live)) {
+            for (label in listOf("确认订单", "支付", "安全验证", "搜索结果", "选择规格", "密码登录", "确认退出")) {
+                val blocked = page.copy(labels = page.labels + label)
+                assertEquals(ResumeRoute.NONE, ResumeRoute.choose(blocked, Reason.UNKNOWN, true, route))
+            }
+            for (reason in listOf(Reason.INPUT, Reason.VERIFY, Reason.READY, Reason.LOCKED, Reason.SYSTEM)) {
+                assertEquals(ResumeRoute.NONE, ResumeRoute.choose(page, reason, true, route))
+            }
+            assertEquals(ResumeRoute.NONE, ResumeRoute.choose(page.copy(app = "other"), Reason.UNKNOWN, true, route))
+        }
+    }
+
+    @Test
     fun updateNoticePrecedesAuthorAndCannotOverrideVerification() {
         val labels = setOf("开始关注作者的个性化更新通知", "粉丝", "关注", "获赞与收藏")
         val frame = Snapshot(PageRecognizer.TARGET, labels)

@@ -21,8 +21,8 @@ android {
         applicationId = "com.tide.watch"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
-        versionName = "0.5.2-r6.2.3.3"
+        versionCode = 47
+        versionName = "0.5.3-r7.4.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }

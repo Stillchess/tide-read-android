@@ -156,6 +156,9 @@ private fun Summary(
                 0
             }
         val hint = if (limit > 0) "每日上限 $limit 小时" else "不限时长"
+        if (panel.likes + panel.saves > 0) {
+            Text("本次已确认 · 点赞 ${panel.likes} · 收藏 ${panel.saves}", fontSize = 12.sp, color = Ink2)
+        }
         Text("今日浏览时长 · $hint", fontSize = 12.sp, color = Ink2)
         if (limit > 0) {
             LinearProgressIndicator(progress = {

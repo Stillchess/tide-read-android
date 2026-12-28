@@ -39,6 +39,46 @@ class TidePanelTest {
     }
 
     @Test
+    fun likeRequiresTheSameAvailableWorkOnPressAndRelease() {
+        val panel = TidePanel(RuntimeEnvironment.getApplication())
+        panel.layout(0, 0, panel.dp(360), panel.dp(176))
+        val actions = mutableListOf<Int>()
+        panel.onAction = { actions.add(it) }
+        val offer = LikeOffer(10, "first", LikeStatus.AVAILABLE)
+
+        fun tap(
+            before: PanelState,
+            after: PanelState,
+        ) {
+            panel.state = before
+            val x = panel.dp(290).toFloat()
+            val y = panel.dp(30).toFloat()
+            val down = MotionEvent.obtain(0L, 1L, MotionEvent.ACTION_DOWN, x, y, 0)
+            panel.onTouchEvent(down)
+            down.recycle()
+            panel.state = after
+            val up = MotionEvent.obtain(0L, 2L, MotionEvent.ACTION_UP, x, y, 0)
+            panel.onTouchEvent(up)
+            up.recycle()
+        }
+        val active = PanelState(like = offer)
+        tap(active, PanelState(like = offer.copy(key = "other")))
+        tap(active, active.copy(paused = true))
+        tap(active, active.copy(done = true))
+        tap(PanelState(), PanelState())
+        for (status in LikeStatus.entries.filterNot { it.actionable }) {
+            val disabled = PanelState(like = offer.copy(status = status))
+            tap(disabled, disabled)
+        }
+        assertEquals(emptyList<Int>(), actions)
+        tap(active, active)
+        val manual = PanelState(like = offer.copy(status = LikeStatus.MANUAL))
+        tap(active, manual)
+        tap(manual, manual)
+        assertEquals(listOf(4, 4), actions)
+    }
+
+    @Test
     fun returnIsAvailableDuringRunPauseAndAfterStop() {
         val panel = TidePanel(RuntimeEnvironment.getApplication())
         panel.layout(0, 0, panel.dp(360), panel.dp(176))

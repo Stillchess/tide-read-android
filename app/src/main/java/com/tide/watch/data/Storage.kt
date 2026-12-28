@@ -187,6 +187,15 @@ internal interface TideDao {
     @Query("SELECT * FROM AuditLogEntity ORDER BY id DESC LIMIT 500")
     fun logs(): Flow<List<AuditLogEntity>>
 
+    @Query(
+        """SELECT * FROM AuditLogEntity
+           WHERE kind='互动' OR (kind='动作' AND (
+                action LIKE '互动 · % · CONFIRMED · %'
+                OR (action LIKE '互动 · % · OUTCOME_UNKNOWN · %' AND action NOT LIKE '%PERSISTED_UNKNOWN')
+           )) ORDER BY id DESC LIMIT 500""",
+    )
+    fun interactionLogs(): Flow<List<AuditLogEntity>>
+
     @Query("DELETE FROM AuditLogEntity WHERE time < :cutoff")
     suspend fun prune(cutoff: Long)
 

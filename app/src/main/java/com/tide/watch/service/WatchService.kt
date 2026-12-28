@@ -9,16 +9,19 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import com.tide.watch.TideApp
 import com.tide.watch.data.AuditLogEntity
 import com.tide.watch.data.TaskEntity
 import com.tide.watch.domain.WatchConfig
 import com.tide.watch.domain.measured
 import com.tide.watch.engine.CheckPolicy
+import com.tide.watch.engine.DetailKind
 import com.tide.watch.engine.PageRecognizer
 import com.tide.watch.engine.Reason
 import com.tide.watch.engine.Screen
 import com.tide.watch.engine.Strategy
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,7 +53,126 @@ internal class WatchService : AccessibilityService() {
     private val profileObserver = ProfileObserver(this, scope)
     private var job: Job? = null
     private val dao by lazy { (application as TideApp).storage.repository.dao }
-    private val controls by lazy { FloatingControls(this, ::requestToggle, ::stopActive, ::outsideTouch, ::returnHome) }
+    private val controls by lazy {
+        FloatingControls(this, ::requestToggle, ::stopActive, ::outsideTouch, ::returnHome, ::confirmLike)
+    }
+    private var likes: LikeAssist? = null
+    private var vision: HeartVision? = null
+    private var visionCheck: Job? = null
+
+    private fun inspectHeart(
+        assist: LikeAssist,
+        kind: DetailKind,
+    ) {
+        val scanner = vision ?: return
+        val target = assist.target ?: return
+        visionCheck =
+            scope.launch {
+                val heart = scanner.read(target)
+                if (heart == Heart.UNKNOWN || target !== assist.target || likes !== assist) return@launch
+                if (paused || rescan || controls.touching || !statusFlow.value.running) return@launch
+                try {
+                    readNodes { assist.applyVision(target, heart, reader.read(false), kind) }
+                } catch (_: ReadInterrupted) {
+                    assist.clear()
+                }
+                updateLike()
+            }
+    }
+
+    private var likeCount = 0
+
+    private fun updateLike() {
+        val state = panelFlow.value.copy(like = prompt ?: likes?.offer, likes = likeCount, saves = saveCount)
+        panelFlow.value = state
+        controls.update(state)
+    }
+
+    private fun clearLike() {
+        visionCheck?.cancel()
+        vision?.reset()
+        pending?.complete(false)
+        pending = null
+        prompt = null
+        likes?.clear()
+        updateLike()
+    }
+
+    internal suspend fun mediaStay(
+        duration: Long,
+        kind: DetailKind,
+        frame: Reading?,
+    ): Boolean {
+        val assist = likes ?: return readingTimer.awaitStay(duration)
+        val revision = controlRevision
+        try {
+            if (frame != null) {
+                try {
+                    readNodes { assist.observe(frame, kind) }
+                } catch (_: ReadInterrupted) {
+                    assist.clear()
+                }
+            }
+            updateLike()
+            inspectHeart(assist, kind)
+            if (!readingTimer.awaitStay(duration)) return false
+            return revision == controlRevision && trialReady()
+        } finally {
+            if (likes === assist) visionCheck?.cancel()
+            assist.clear()
+            if (likes === assist) updateLike()
+        }
+    }
+
+    private var pending: CompletableDeferred<Boolean>? = null
+    private var prompt: LikeOffer? = null
+    private var saveCount = 0
+    internal val interactionTaskId get() = session
+    internal var exitBusy = false
+    internal var exitInteractions: ExitInteractions? = null
+        private set
+
+    internal fun interactionReady(revision: Long): Boolean =
+        statusFlow.value.running && !paused && !rescan && !controls.touching && revision == controlRevision
+
+    internal fun interactionConfirmed(action: ActionType) {
+        if (action == ActionType.LIKE) likeCount++ else saveCount++
+        updateLike()
+    }
+
+    internal suspend fun requestInteraction(offer: LikeOffer): Boolean {
+        val answer = CompletableDeferred<Boolean>()
+        pending = answer
+        prompt = offer
+        val collapsed = controls.collapsed
+        controls.expand()
+        showProgress("阅读完成 · 可确认${offer.action.title}")
+        return try {
+            withTimeoutOrNull(CONFIRM_MS) { answer.await() } == true
+        } finally {
+            if (pending === answer) {
+                prompt = null
+                pending = null
+                if (collapsed && !paused && !controls.touching) controls.collapse()
+                updateLike()
+            }
+        }
+    }
+
+    private fun confirmLike() {
+        if (paused || rescan || !statusFlow.value.running) return
+        if (prompt != null) {
+            pending?.complete(true)
+            return
+        }
+        if (likes?.offer?.status?.manual == true) {
+            togglePause()
+            controls.collapse()
+            showProgress("已暂停 · 手动操作后点继续")
+            trace("like=manualHandoff")
+        }
+    }
+
     private var dailyHours = 0
     private var beforeToday = 0L
     private var ticker: Job? = null
@@ -61,7 +183,11 @@ internal class WatchService : AccessibilityService() {
         done: Boolean = false,
     ) {
         val seconds = actual(message).watchSeconds
-        val state = PanelState(message, seconds, beforeToday + seconds, paused, done, dailyHours)
+        val state =
+            PanelState(
+                message, seconds, beforeToday + seconds, paused, done, dailyHours,
+                prompt ?: likes?.offer, likeCount, saveCount,
+            )
         wordFlow.value = if (done) "" else reader.searchTerm
         panelFlow.value = state
         controls.update(state)
@@ -73,7 +199,8 @@ internal class WatchService : AccessibilityService() {
 
     private fun outsideTouch(at: Long) {
         if (!statusFlow.value.running || (paused && !takeover.active)) return
-        val accepted = takeover.outside(at)
+        val accepted = takeover.outside(at, interacting = exitBusy)
+        if (exitBusy) trace("interactionOutside=$accepted active=${takeover.active}")
         trace("outsideAccepted=$accepted timed=${takeover.timed}")
         if (accepted) enterTakeover()
     }
@@ -248,6 +375,7 @@ internal class WatchService : AccessibilityService() {
     internal var controlRevision: Long
         get() = readingTimer.revision
         private set(value) {
+            clearLike()
             readingTimer.revision = value
         }
 
@@ -305,12 +433,24 @@ internal class WatchService : AccessibilityService() {
         statusFlow.value = CheckStatus(true, false, "服务已连接")
     }
 
+    private var commerceWindow = -1
+    private var commerce = ResumeRoute.NONE
     internal var noteActivityWindow = -1
         private set
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val name = event.className?.toString().orEmpty()
+            if ("Activity" in name) {
+                commerce =
+                    if (event.packageName?.toString() == PageRecognizer.TARGET) {
+                        ResumeRoute.activity(name)
+                    } else {
+                        ResumeRoute.NONE
+                    }
+                commerceWindow = if (commerce == ResumeRoute.NONE) -1 else event.windowId
+                if (commerceWindow >= 0) trace("commerce=$commerce window=$commerceWindow")
+            }
             if (name.endsWith("Activity") || name.endsWith("ActivityV2")) {
                 val note = name == "com.xingin.matrix.notedetail.NoteDetailActivity"
                 val targetApp = event.packageName?.toString() == PageRecognizer.TARGET
@@ -368,6 +508,18 @@ internal class WatchService : AccessibilityService() {
     private fun start(config: WatchConfig) {
         if (job?.isActive == true) return
         homeRequest?.cancel()
+        vision = if (config.likeEnabled && config.heartVision) HeartVision(this) else null
+        likes = if (vision != null) LikeAssist(readOnly = true) else null
+        saveCount = 0
+        exitBusy = false
+        val runId = ExitInteractions.start(config)
+        exitInteractions =
+            if (config.interactions.unlocked && (config.likeEnabled || config.favoriteEnabled)) {
+                ExitInteractions(this, reader, config, dao::record, runId)
+            } else {
+                null
+            }
+        likeCount = 0
         previousDetail = activeDetail
         activeDetail = ResumeProbe()
         rescan = false
@@ -506,7 +658,8 @@ internal class WatchService : AccessibilityService() {
 
     private fun resumeRoute(frame: Reading): ResumeRoute {
         val snapshot = frame.frame ?: return ResumeRoute.NONE
-        return ResumeRoute.choose(snapshot, frame.reason, reader.searchTerm.isNotBlank())
+        val known = if (frame.id >= 0 && frame.id == commerceWindow) commerce else ResumeRoute.NONE
+        return ResumeRoute.choose(snapshot, frame.reason, reader.searchTerm.isNotBlank(), known)
     }
 
     private suspend fun redirect(
@@ -522,6 +675,11 @@ internal class WatchService : AccessibilityService() {
         if (latest.id != frame.id || resumeRoute(latest) != route || revision != controlRevision) return false
         val sent =
             when (route) {
+                ResumeRoute.GOODS, ResumeRoute.AUDIENCE -> {
+                    if (controls.touching || paused || rescan || !statusFlow.value.running) return false
+                    if (windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }) return false
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
                 ResumeRoute.NOTICE -> performGlobalAction(GLOBAL_ACTION_BACK)
                 ResumeRoute.AUTHOR -> performGlobalAction(GLOBAL_ACTION_BACK)
                 ResumeRoute.HOME -> openSearch(reader.searchTerm)
@@ -532,6 +690,8 @@ internal class WatchService : AccessibilityService() {
             val message =
                 when (route) {
                     ResumeRoute.NOTICE -> "关闭更新提示 · 重新识别"
+                    ResumeRoute.GOODS -> "退出商品详情 · 核实返回页面"
+                    ResumeRoute.AUDIENCE -> "退出直播间 · 恢复浏览"
                     ResumeRoute.AUTHOR -> "从作者主页返回"
                     else -> "恢复原关键词搜索"
                 }
@@ -557,12 +717,13 @@ internal class WatchService : AccessibilityService() {
             val next = reader.read(false)
             if (CheckPolicy.terminal(next.reason) || next.reason == Reason.INPUT) return
             val destination = resumeRoute(next)
+            val liveBehindGoods = route == ResumeRoute.GOODS && destination == ResumeRoute.AUDIENCE
             val authorVisible = route == ResumeRoute.NOTICE && destination == ResumeRoute.AUTHOR
             val prior = route == ResumeRoute.AUTHOR && destination == ResumeRoute.NONE && trial.matchesPrior(next)
             val moved = next.id != original.id || next.reason == Reason.READY || authorVisible || prior
             val changed = destination != route && moved
             val ready =
-                next.reason == Reason.READY || destination == ResumeRoute.HOME ||
+                next.reason == Reason.READY || destination == ResumeRoute.HOME || liveBehindGoods ||
                     (route == ResumeRoute.AUTHOR && next.id == noteActivityWindow)
             if (probe.confirm(next.id, changed && (ready || authorVisible || prior))) {
                 trace("redirectConfirmed=$route window=${next.id}")
@@ -621,7 +782,7 @@ internal class WatchService : AccessibilityService() {
                     record("恢复 · 重新识别当前页")
                 }
                 if (first.reason == Reason.PAUSED || paused || rescan) continue
-                val route = if (recovering) resumeRoute(first) else ResumeRoute.NONE
+                val route = if (recovering || first.id == commerceWindow) resumeRoute(first) else ResumeRoute.NONE
                 if (route != ResumeRoute.NONE) {
                     val allowed = serviceMayResume(strategy)
                     if (paused || rescan) continue
@@ -774,6 +935,7 @@ internal class WatchService : AccessibilityService() {
                         val recovery = resumeRoute(current)
                         trace("interruptedRoute=$recovery window=${current.id} reason=${current.reason}")
                         if (recovery != ResumeRoute.NONE && !paused && !rescan) {
+                            if (recovery == ResumeRoute.GOODS || recovery == ResumeRoute.AUDIENCE) trial.deferCurrent()
                             rescan = true
                             continue
                         }
@@ -920,6 +1082,10 @@ internal class WatchService : AccessibilityService() {
             flush()
         }
         usage = null
+        clearLike()
+        exitInteractions = null
+        likes = null
+        vision = null
         render(result, true)
         controls.finish(manual)
         job?.cancel()
@@ -1095,6 +1261,7 @@ internal class WatchService : AccessibilityService() {
         }
 
     companion object {
+        private const val CONFIRM_MS = 5000L
         private const val READ_TIMEOUT = 30000L
         private const val CHECKPOINT_MS = 15000L
         private const val FAST_POLLS = 4

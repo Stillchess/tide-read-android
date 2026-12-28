@@ -11,6 +11,17 @@ class AdRecoveryTest {
     private val ad = Snapshot(PageRecognizer.TARGET, setOf("广告", "返回", "评论"))
 
     @Test
+    fun bodyMentionDoesNotTurnDetailIntoPromotion() {
+        val note =
+            Snapshot(
+                PageRecognizer.TARGET,
+                setOf("返回", "图文详情", "说点什么", "品牌赞助提升曝光，作者讨论如何购买与验证"),
+            )
+        assertEquals(AdEvidence.MENTION, AdRecovery.classify(note, true))
+        assertTrue(LikePolicy.safe(note.labels))
+    }
+
+    @Test
     fun singleImageAdWithoutAlbumIndexOnlyReturnsFromKnownNote() {
         assertTrue(AdRecovery.canSkip(ad, Reason.WAIT, 1809, 1812, 1812))
         assertFalse(AdRecovery.canSkip(ad, Reason.WAIT, 1809, 1809, 1809))

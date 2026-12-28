@@ -19,6 +19,9 @@ internal data class PanelState(
     val paused: Boolean = false,
     val done: Boolean = false,
     val dailyHours: Int = 0,
+    val like: LikeOffer? = null,
+    val likes: Int = 0,
+    val saves: Int = 0,
 )
 
 @Suppress("MagicNumber")
@@ -41,6 +44,7 @@ internal class TidePanel(context: Context) : View(context) {
         private set
     private var moved = false
     private var action = -1
+    private var pressedLike: LikeOffer? = null
 
     fun dp(value: Int) = (value * density).roundToInt()
 
@@ -113,7 +117,18 @@ internal class TidePanel(context: Context) : View(context) {
         color(0x301EAD85)
         c.drawRoundRect(16f, 14f, 166f, 42f, 14f, 14f, pen)
         c.label("●  $phase  ${elapsed(state.seconds)}", 27f, 33f, 12f, mint)
-        c.label("潮汐 · 浏览", w - 16, 33f, 12f, muted, Paint.Align.RIGHT)
+        val offer = state.like
+        if (offer != null && !state.paused && !state.done) {
+            val active = offer.status.actionable
+            color(if (active) red else 0x20FFFFFF)
+            c.drawRoundRect(w - 136f, 8f, w - 12f, 49f, 14f, 14f, pen)
+            val liked = offer.status == LikeStatus.LIKED || offer.status == LikeStatus.FILLED
+            val tint = if (liked) 0xFFFF8996.toInt() else white
+            val title = if (offer.action == ActionType.SAVE) "收藏当前作品" else offer.status.label
+            c.label(title, w - 74f, 33f, 12f, tint, Paint.Align.CENTER)
+        } else {
+            c.label("潮汐 · 浏览", w - 16, 33f, 12f, muted, Paint.Align.RIGHT)
+        }
         c.label("当前", 16f, 67f, 13f, muted)
         c.label(state.message, 57f, 67f, 13f, mint)
         c.label("今日浏览", 16f, 90f, 11f, muted)
@@ -149,6 +164,11 @@ internal class TidePanel(context: Context) : View(context) {
             return if (inside) HOME else -1
         }
         if (ball) return 1
+        if (!state.paused && state.like?.status?.actionable == true &&
+            (width - event.x) / density in 12f..136f && event.y / density in 5f..53f
+        ) {
+            return LIKE
+        }
         val x = event.x / density - 16
         val span = (width / density - 56) / 4
         return (0..3).firstOrNull {
@@ -165,6 +185,7 @@ internal class TidePanel(context: Context) : View(context) {
                 startY = event.rawY
                 moved = false
                 action = hit(event)
+                pressedLike = state.like
             }
             MotionEvent.ACTION_MOVE -> {
                 val delta = abs(startX - event.rawX) + abs(startY - event.rawY)
@@ -189,11 +210,13 @@ internal class TidePanel(context: Context) : View(context) {
         super.performClick()
         val selected = action
         action = -1
+        if (selected == LIKE && (pressedLike == null || pressedLike != state.like || state.paused)) return true
         if (selected >= 0 && (!state.done || selected == HOME)) onAction(selected)
         return true
     }
 
     private companion object {
         const val HOME = 3
+        const val LIKE = 4
     }
 }
