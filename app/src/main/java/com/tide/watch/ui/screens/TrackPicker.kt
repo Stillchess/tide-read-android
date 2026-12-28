@@ -42,9 +42,17 @@ internal fun TrackPicker(
         }
         select(name)
     }
+
+    fun addTrack(name: String) {
+        tracks = (tracks + name).distinct()
+        preferences.edit().putStringSet("tracks", tracks.toSet()).apply()
+        choose(name)
+    }
+
     if (dropdown) {
         var manage by rememberSaveable { mutableStateOf(false) }
         ChoiceMenu("当前赛道", "赛道", selected, tracks, ::choose) { manage = !manage }
+        CatalogButton(selected, ::addTrack)
         if (!manage) return
         TextButton(onClick = { manage = false }) { Text("收起赛道管理") }
     } else if (tracks.size > DIRECT_LIMIT) {
@@ -55,11 +63,9 @@ internal fun TrackPicker(
             tracks.forEach { item -> TideChip(item, selected == item) { choose(item) } }
         }
     }
+    if (!dropdown) CatalogButton(selected, ::addTrack)
     EntryRow("新增赛道", draft, { draft = it }, "添加并切换") {
-        val name = draft.trim()
-        tracks = (tracks + name).distinct()
-        preferences.edit().putStringSet("tracks", tracks.toSet()).apply()
-        choose(name)
+        addTrack(draft.trim())
         draft = ""
     }
     EntryRow("搜索词，逗号分隔", keyword, { keyword = it }, "加入当前赛道") {

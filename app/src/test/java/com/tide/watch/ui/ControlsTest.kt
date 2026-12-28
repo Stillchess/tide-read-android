@@ -23,6 +23,26 @@ class ControlsTest {
     val compose = createComposeRule()
 
     @Test
+    fun trackCatalogSelectsTopicWithoutAddingRelatedWords() {
+        val model = DemoModel()
+        compose.setContent {
+            TideTheme {
+                androidx.compose.foundation.layout.Column {
+                    com.tide.watch.ui.screens.TrackPicker(model, model.content.track, dropdown = true) {}
+                }
+            }
+        }
+        compose.onNodeWithText("从行业与赛道库选择").performClick()
+        compose.onNodeWithText("搜行业、赛道、关键词或代码").performTextInput("滤杯")
+        compose.waitUntil(5000) { compose.onAllNodesWithText("手冲咖啡").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("手冲咖啡").performClick()
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals("手冲咖啡", model.content.track)
+            org.junit.Assert.assertEquals(listOf("手冲咖啡"), model.library.words)
+        }
+    }
+
+    @Test
     fun interactionFilterShowsTitleAndPendingSeparately() {
         val model = DemoModel()
         val like = com.tide.watch.data.AuditLogEntity(1, 1, "已点赞 · 图文 · #abcd1234\n暖色书房", "互动", 1)

@@ -27,7 +27,7 @@ class InteractionPolicyTest {
     fun customTrackUsesExistingKeywordsWithoutChainingOrChangingThem() {
         val input = listOf("手冲咖啡入门", "观鸟技巧", "ＰｙＴｈｏｎ")
         val active = InteractionPolicy(config.copy(track = "周末日记", interactions = rules.copy(terms = input)))
-        for (label in listOf("拿铁", "观鸟记录", "python", "周末日记")) {
+        for (label in listOf("滤杯", "观鸟记录", "python", "周末日记")) {
             assertEquals(MatchSource.COVER, active.match(setOf(label), emptySet()))
         }
         assertEquals(MatchSource.NONE, active.match(setOf("新家"), emptySet()))

@@ -37,6 +37,11 @@ internal fun CheckScreen(
     search: Boolean = false,
 ) {
     val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.tide.watch.domain.TrackKnowledge.prepare()
+        }
+    }
     val status by WatchService.status.collectAsState()
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     var target by remember(context) {
