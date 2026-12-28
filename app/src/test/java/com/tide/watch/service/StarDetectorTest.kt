@@ -32,6 +32,48 @@ class StarDetectorTest {
         return StarDetector.detect(pixels, 80, 80)
     }
 
+    // Rounded line joins occupy the outer edges of the old rectangular "gap" test.
+    private fun rounded(
+        stroke: Double,
+        ink: Int,
+        background: Int,
+    ): IntArray {
+        val x = listOf(50, 59, 80, 65, 69, 50, 31, 35, 20, 41, 50)
+        val y = listOf(20, 39, 42, 57, 78, 68, 78, 57, 42, 39, 20)
+        return IntArray(10000) { i ->
+            val painted =
+                (0 until 10).any { k ->
+                    val dx = (x[k + 1] - x[k]).toDouble()
+                    val dy = (y[k + 1] - y[k]).toDouble()
+                    val u = i % 100 - x[k]
+                    val v = i / 100 - y[k]
+                    val t = ((u * dx + v * dy) / (dx * dx + dy * dy)).coerceIn(0.0, 1.0)
+                    kotlin.math.hypot(u - t * dx, v - t * dy) <= stroke
+                }
+            (if (painted) ink else background) or 0xff000000.toInt()
+        }
+    }
+
+    @Test
+    fun roundedDarkAndLightOutlines() {
+        for ((ink, bg) in listOf(0x333333 to 0xffffff, 0xffffff to 0x101010)) {
+            val pixels = rounded(3.5, ink, bg)
+            var reason = ""
+            val actual = StarDetector.detect(pixels, 100, 100) { reason = it }
+            assertEquals(reason, Heart.OUTLINE, actual)
+        }
+    }
+
+    @Test
+    fun ambiguousClippedOrYellowCentresNeverOfferSave() {
+        val pixels = rounded(3.5, 0x333333, 0xffffff)
+        val double = IntArray(20000) { pixels[it / 200 * 100 + it % 100] }
+        assertEquals(Heart.UNKNOWN, StarDetector.detect(double, 200, 100))
+        assertEquals(Heart.UNKNOWN, StarDetector.detect(pixels.copyOf(7500), 100, 75))
+        for (y in 42..58) for (x in 42..58) pixels[y * 100 + x] = 0xffffbe20.toInt()
+        assertEquals(Heart.UNKNOWN, StarDetector.detect(pixels, 100, 100))
+    }
+
     @Test
     fun shapeAndColourMustAgree() {
         assertEquals(Heart.OUTLINE, icon(0x333333, false))

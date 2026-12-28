@@ -44,11 +44,19 @@ internal class HeartVision(private val service: AccessibilityService) {
         previous = target
         last = now
         cached = Heart.UNKNOWN
-        val result = withTimeoutOrNull(TIMEOUT) { capture(target) } ?: Heart.UNKNOWN
+        val result = withTimeoutOrNull(TIMEOUT) { capture(target) } ?: return rejected(target, "TIMEOUT")
         val elapsed = SystemClock.elapsedRealtime() - now
         Log.i("TideVision", "window=${target.offer.window} action=${target.offer.action} icon=$result ms=$elapsed")
         if (previous == target) cached = result
         return result
+    }
+
+    private fun rejected(
+        target: HeartTarget,
+        reason: String,
+    ): Heart {
+        Log.i("TideVision", "window=${target.offer.window} action=${target.offer.action} reject=$reason")
+        return Heart.UNKNOWN
     }
 
     fun reset() {
@@ -67,9 +75,9 @@ internal class HeartVision(private val service: AccessibilityService) {
                         val heart =
                             try {
                                 val bitmap = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
-                                if (bitmap == null) Heart.UNKNOWN else bitmap.consume { crop(it, target) }
+                                if (bitmap == null) rejected(target, "BUFFER") else bitmap.consume { crop(it, target) }
                             } catch (_: RuntimeException) {
-                                Heart.UNKNOWN
+                                rejected(target, "BITMAP")
                             }
                         answer.complete(heart)
                     }
@@ -86,7 +94,7 @@ internal class HeartVision(private val service: AccessibilityService) {
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
         } catch (_: RuntimeException) {
-            Heart.UNKNOWN
+            rejected(target, "CAPTURE")
         } finally {
             answer.cancel()
         }
@@ -104,21 +112,23 @@ internal class HeartVision(private val service: AccessibilityService) {
         target: HeartTarget,
     ): Heart {
         val window = target.bounds
-        if (window.isEmpty || !window.contains(target.area)) return Heart.UNKNOWN
+        if (window.isEmpty || !window.contains(target.area)) return rejected(target, "BOUNDS")
         val sx = bitmap.width.toFloat() / window.width()
         val sy = bitmap.height.toFloat() / window.height()
-        if (kotlin.math.abs(sx / sy - 1f) > MAX_DISTORTION) return Heart.UNKNOWN
+        if (kotlin.math.abs(sx / sy - 1f) > MAX_DISTORTION) return rejected(target, "SCALE")
         val x = ((target.area.left - window.left) * sx).toInt()
         val y = ((target.area.top - window.top) * sy).toInt()
         val width = (target.area.width() * sx).toInt()
         val height = (target.area.height() * sy).toInt()
-        if (width !in 16..MAX_SIZE || height !in 16..MAX_SIZE) return Heart.UNKNOWN
+        if (width !in 16..MAX_SIZE || height !in 16..MAX_SIZE) return rejected(target, "SIZE")
         return Bitmap.createBitmap(bitmap, x, y, width, height).consume { region ->
             region.copy(Bitmap.Config.ARGB_8888, false).consume { readable ->
                 val pixels = IntArray(width * height)
                 readable.getPixels(pixels, 0, width, 0, 0, width, height)
                 if (target.offer.action == ActionType.SAVE) {
-                    StarDetector.detect(pixels, width, height)
+                    StarDetector.detect(pixels, width, height) { reason ->
+                        rejected(target, "$reason crop=${width}x$height")
+                    }
                 } else {
                     HeartDetector.detect(pixels, width, height)
                 }

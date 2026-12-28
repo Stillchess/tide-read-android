@@ -12,11 +12,14 @@ internal object HeartDetector {
         width: Int,
         height: Int,
         star: Boolean = false,
+        diagnostic: ((String) -> Unit)? = null,
     ): Heart {
         if (width !in 16..768 || height !in 16..768 || pixels.size != width * height) return Heart.UNKNOWN
         val mask = IntArray(pixels.size) { tone(pixels[it], star) }
         val queue = IntArray(mask.size)
         var result = Heart.UNKNOWN
+        var rejection = "NO_SHAPE"
+        var largest = 0
         for (start in mask.indices) {
             val colour = mask[start]
             if (colour == 0) continue
@@ -54,14 +57,34 @@ internal object HeartDetector {
             if (abs(top + bottom - height) > height * 0.65) continue
             val shape =
                 if (star) {
-                    StarDetector.shape(queue, count, width, RectShape(left, top, w, h), colour)
+                    StarDetector.shape(queue, count, width, RectShape(left, top, w, h), colour) { code ->
+                        if (diagnostic != null && count > largest) {
+                            largest = count
+                            rejection = "$code box=${w}x$h pixels=$count tone=$colour"
+                        }
+                    }
                 } else {
                     shape(queue, count, width, left, top, w, h, colour)
                 }
             if (shape == Heart.UNKNOWN) continue
-            if (result != Heart.UNKNOWN) return Heart.UNKNOWN
+            if (star && shape == Heart.OUTLINE) {
+                // A separate yellow centre must never be interpreted as an empty star.
+                for (row in top + h / 3..top + 2 * h / 3) {
+                    for (col in left + w / 3..left + 2 * w / 3) {
+                        if (tone(pixels[row * width + col], true) == 1) {
+                            diagnostic?.invoke("YELLOW_CENTRE")
+                            return Heart.UNKNOWN
+                        }
+                    }
+                }
+            }
+            if (result != Heart.UNKNOWN) {
+                diagnostic?.invoke("MULTIPLE")
+                return Heart.UNKNOWN
+            }
             result = shape
         }
+        if (result == Heart.UNKNOWN) diagnostic?.invoke(rejection)
         return result
     }
 
