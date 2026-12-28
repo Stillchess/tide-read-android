@@ -13,7 +13,8 @@ internal class TopicPack(folder: File) {
     fun load(): List<TrackSlice> =
         synchronized(lock) {
             try {
-                file.inputStream().use { parse(it) }
+                // A previously installed pack can predate a newly bundled topic.
+                file.inputStream().use { parseBytes(limited(it), installed = true) }
             } catch (_: java.io.FileNotFoundException) {
                 emptyList()
             }
@@ -75,8 +76,12 @@ internal class TopicPack(folder: File) {
 
         fun parse(input: InputStream) = parseBytes(limited(input))
 
-        private fun parseBytes(bytes: ByteArray): List<TrackSlice> {
-            val names = TrackKnowledge.topics.map { TrackKnowledge.normalize(it.name) }.toMutableSet()
+        private fun parseBytes(
+            bytes: ByteArray,
+            installed: Boolean = false,
+        ): List<TrackSlice> {
+            val names = mutableSetOf<String>()
+            if (!installed) TrackKnowledge.topics.mapTo(names) { TrackKnowledge.normalize(it.name) }
             val result = mutableListOf<TrackSlice>()
             val text = bytes.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF")
             for ((index, line) in text.lineSequence().withIndex()) {

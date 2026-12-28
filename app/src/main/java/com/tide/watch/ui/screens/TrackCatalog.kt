@@ -83,7 +83,9 @@ internal fun CatalogButton(
                                         when {
                                             branch -> "浏览下属行业 ›"
                                             row.related.isEmpty() -> "行业 ${row.code} · ${row.path}"
-                                            else -> "${row.path} · " + row.related.take(4).joinToString("、")
+                                            else ->
+                                                "${row.path.substringAfterLast(" / ")} · " +
+                                                    row.related.take(4).joinToString("、")
                                         }
                                     Text(hint, color = Ink2, fontSize = 12.sp)
                                 }

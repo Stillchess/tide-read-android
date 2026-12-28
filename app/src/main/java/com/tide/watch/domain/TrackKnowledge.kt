@@ -69,12 +69,12 @@ internal object TrackKnowledge {
     fun resolve(seed: String): TrackSlice? {
         val key = normalize(seed)
         primary[key]?.let { return it }
+        if (key in industryNames) return null
         aliases[key]?.let { return it.singleOrNull() }
         // Only match recognized topic names inside free text. Industry names are not free-text seeds.
         if (key.length < 2) return null
         val hits = primary.filterKeys { it in key }
         val longest = hits.keys.maxOfOrNull(String::length) ?: return null
-        if (key in industryNames) return null
         return hits.filterKeys { it.length == longest }.values.singleOrNull()
     }
 }
@@ -93,9 +93,11 @@ internal class TrackDirectory(private val extra: List<TrackSlice> = emptyList())
 
     private val catalog by lazy {
         val index = industries.associateBy { it.code }
-        (extra + TrackKnowledge.topics).map { topic ->
+        val overrides = extra.map { TrackKnowledge.normalize(it.name) }.toSet()
+        val bundled = TrackKnowledge.topics.filterNot { TrackKnowledge.normalize(it.name) in overrides }
+        (extra + bundled).map { topic ->
             val group = index[topic.code]
-            CatalogEntry(topic.code, topic.name, group?.name.orEmpty(), topic.related)
+            CatalogEntry(topic.code, topic.name, group?.path.orEmpty(), topic.related)
         } + industries
     }
 
@@ -107,7 +109,7 @@ internal class TrackDirectory(private val extra: List<TrackSlice> = emptyList())
             val (favorites, rest) = popular.partition { it.name in pinned }
             return favorites + groups + rest
         }
-        val branch = industries.firstOrNull { it.code.length == 1 && it.title == key }
+        val branch = industries.firstOrNull { it.code.length == 1 && (it.title == key || it.code.lowercase() == key) }
         if (branch != null) {
             val children = industries.filter { it.path == branch.name || it.path.startsWith(branch.name + " / ") }
             val codes = children.map { it.code }.toSet()

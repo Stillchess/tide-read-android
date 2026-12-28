@@ -32,6 +32,18 @@ class TopicPackTest {
     }
 
     @Test
+    fun installedPackSurvivesNewBundledName() {
+        val legacy = "8930\t马拉松\t城市路跑"
+        assertTrue(runCatching { TopicPack.parse(legacy.byteInputStream()) }.isFailure)
+        java.io.File(folder, "tide-topics.tsv").writeText(legacy)
+        val pack = TopicPack(folder)
+        val rows = TrackDirectory(pack.load()).search("马拉松").filter { it.name == "马拉松" }
+        assertEquals(listOf("城市路跑"), rows.single().related)
+        pack.clear()
+        assertTrue(TrackDirectory().search("马拉松").first().related.contains("半马"))
+    }
+
+    @Test
     fun homePackImports() {
         val path = "docs/packs/home.tsv"
         val file = java.io.File(path).takeIf { it.exists() } ?: java.io.File("../$path")
