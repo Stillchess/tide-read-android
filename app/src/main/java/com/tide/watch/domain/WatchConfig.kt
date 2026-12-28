@@ -16,6 +16,7 @@ internal data class InteractionRules(
     val cooldownMax: Int = cooldown,
     val excluded: List<String> = emptyList(),
     val terms: List<String> = emptyList(),
+    val supplement: TrackSlice? = null,
 ) {
     fun hourlySlots() = 7200 / (cooldown.coerceIn(10, 300) + maxOf(cooldown, cooldownMax).coerceIn(10, 300))
 }

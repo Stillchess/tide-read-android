@@ -6,24 +6,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TrackKnowledgeTest {
+    private val directory = com.tide.watch.domain.TrackDirectory()
+
     @Test
     fun officialHierarchyAndTopicReferences() {
-        val rows = TrackKnowledge.industries
+        val rows = directory.industries
         assertEquals(mapOf(1 to 20, 2 to 97, 3 to 473, 4 to 1382), rows.groupingBy { it.code.length }.eachCount())
         val ids = rows.map { it.code }.toSet()
         assertEquals(rows.size, ids.size)
         assertTrue(rows.none { it.name.isBlank() || (it.code.length > 1 && it.path.isBlank()) })
         val topics = TrackKnowledge.topics
-        assertEquals(82, topics.map { it.name }.distinct().size)
+        assertTrue(topics.size >= 149)
+        assertEquals(topics.size, topics.map { it.name }.distinct().size)
         assertTrue(topics.all { it.code in ids && it.related.isNotEmpty() })
     }
 
     @Test
     fun searchByAliasCodeAndParent() {
-        assertEquals("手冲咖啡", TrackKnowledge.search("滤杯").first().name)
-        assertTrue(TrackKnowledge.search("６２３２").any { it.name == "咖啡馆服务" })
-        assertTrue(TrackKnowledge.search("住宿和餐饮业").any { it.code == "6232" })
-        assertTrue(TrackKnowledge.search("不存在的赛道abc").isEmpty())
+        assertEquals("手冲咖啡", directory.search("滤杯").first().name)
+        assertTrue(directory.search("６２３２").any { it.name == "咖啡馆服务" })
+        assertTrue(directory.search("住宿和餐饮业").any { it.code == "6232" })
+        assertTrue(directory.search("不存在的赛道abc").isEmpty())
     }
 
     @Test

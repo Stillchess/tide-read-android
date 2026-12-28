@@ -24,6 +24,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tide.watch.domain.InteractionRules
+import com.tide.watch.domain.TopicPack
+import com.tide.watch.domain.TrackSlice
 import com.tide.watch.engine.PageRecognizer
 import com.tide.watch.service.WatchService
 import com.tide.watch.ui.components.*
@@ -88,6 +90,16 @@ internal fun CheckScreen(
     var like by rememberSaveable { mutableStateOf(prefs.getBoolean("likeEnabled", false)) }
     var collect by rememberSaveable { mutableStateOf(prefs.getBoolean("collectEnabled", false)) }
     val track = model.content.track
+    val packRevision by TopicPack.revision.collectAsState()
+    var supplement by remember(track, packRevision) { mutableStateOf<TrackSlice?>(null) }
+    var packReady by remember(track, packRevision) { mutableStateOf(false) }
+    LaunchedEffect(track, packRevision) {
+        supplement =
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { TopicPack(context.noBackupFilesDir).load().firstOrNull { it.name == track } }.getOrNull()
+            }
+        packReady = true
+    }
     val legacy = prefs.contains("cooldown") && !prefs.contains("direct")
     val low = prefs.getInt("cooldown", 20).coerceIn(10, 300)
     var rules by remember(track) {
@@ -111,7 +123,7 @@ internal fun CheckScreen(
     var idle by rememberSaveable { mutableIntStateOf(prefs.getInt("idle", 25)) }
     var error by remember { mutableStateOf("") }
     val term = if (source == 0) "" else terms.getOrNull(index) ?: terms.firstOrNull().orEmpty()
-    val ready = status.connected && target != null && (source == 0 || term.isNotBlank())
+    val ready = packReady && status.connected && target != null && (source == 0 || term.isNotBlank())
     Column(Modifier.fillMaxSize()) {
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Gutter, vertical = Gap),
@@ -256,6 +268,9 @@ internal fun CheckScreen(
                         if (vision) {
                             Text("只读模式记录按钮状态，不执行点赞或收藏。", color = Ink2, fontSize = 12.sp)
                         }
+                        supplement?.let {
+                            Text("本地补充包 · ${it.name} · ${it.related.size} 个关联词", color = Ink2, fontSize = 12.sp)
+                        }
                         InteractionOptions(rules, vision) { rules = it }
                         if ((like || collect) && android.os.Build.VERSION.SDK_INT >= 34) {
                             if (!vision) {
@@ -304,7 +319,12 @@ internal fun CheckScreen(
                         .putBoolean("automatic", autoResume).putInt("idle", idle).apply()
                     val config =
                         model.snapshot().copy(
-                            interactions = rules.copy(terms = terms, excluded = model.library.excluded),
+                            interactions =
+                                rules.copy(
+                                    terms = terms,
+                                    excluded = model.library.excluded,
+                                    supplement = supplement,
+                                ),
                             likeEnabled = rules.unlocked && like,
                             favoriteEnabled = rules.unlocked && collect,
                             heartVision = rules.unlocked && vision,

@@ -11,8 +11,12 @@ internal class Relevance(track: String, rules: InteractionRules) {
         buildSet {
             val seeds = (rules.terms + track).map(::normalize).filter { it.isNotBlank() && !blocked(it) }
             addAll(seeds)
+            val selected = normalize(track)
+            val extra = rules.supplement?.takeIf { normalize(it.name) == selected && !blocked(selected) }
+            if (extra != null) addAll(extra.keys.filterNot(::blocked))
             seeds.map { it.replace(suffix, "") }.filter { it.length >= 2 && !blocked(it) }.forEach { add(it) }
             for (seed in seeds) {
+                if (extra != null && seed == normalize(extra.name)) continue
                 val root = seed.replace(suffix, "")
                 val slice = TrackKnowledge.resolve(seed) ?: TrackKnowledge.resolve(root)
                 if (slice != null) addAll(slice.keys.filterNot(::blocked))

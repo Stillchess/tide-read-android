@@ -10,11 +10,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tide.watch.domain.CatalogEntry
-import com.tide.watch.domain.TrackKnowledge
+import com.tide.watch.domain.TopicPack
+import com.tide.watch.domain.TrackDirectory
 import com.tide.watch.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,10 +31,23 @@ internal fun CatalogButton(
     if (!open) return
     var query by rememberSaveable { mutableStateOf("") }
     val list = rememberLazyListState()
-    var results by remember(query) { mutableStateOf<List<CatalogEntry>?>(null) }
-    LaunchedEffect(query) {
+    val context = LocalContext.current
+    val revision by TopicPack.revision.collectAsState()
+    var directory by remember(revision) { mutableStateOf<TrackDirectory?>(null) }
+    var count by remember(revision) { mutableIntStateOf(0) }
+    var invalid by remember(revision) { mutableStateOf(false) }
+    LaunchedEffect(revision) {
+        val pack = withContext(Dispatchers.IO) { runCatching { TopicPack(context.noBackupFilesDir).load() } }
+        invalid = pack.isFailure
+        val extra = pack.getOrDefault(emptyList())
+        count = extra.size
+        directory = TrackDirectory(extra)
+    }
+    var results by remember(query, revision) { mutableStateOf<List<CatalogEntry>?>(null) }
+    LaunchedEffect(query, directory) {
+        val index = directory ?: return@LaunchedEffect
         val input = query
-        results = withContext(Dispatchers.Default) { TrackKnowledge.search(input) }
+        results = withContext(Dispatchers.Default) { index.search(input) }
         list.scrollToItem(0)
     }
     AlertDialog(
@@ -79,6 +94,7 @@ internal fun CatalogButton(
                 }
             }
         },
+        dismissButton = { PackManager(count, invalid) },
         confirmButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
     )
 }

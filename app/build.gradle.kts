@@ -21,8 +21,8 @@ android {
         applicationId = "com.tide.watch"
         minSdk = 26
         targetSdk = 35
-        versionCode = 50
-        versionName = "0.5.3-r7.5"
+        versionCode = 51
+        versionName = "0.5.3-r7.5.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
@@ -69,3 +69,21 @@ tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
     exclude("**/ui/lumo/**")
 }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
+
+val verifyKnowledgeBudget by tasks.registering {
+    val source = layout.projectDirectory.dir("src/main/resources/tide")
+    inputs.dir(source)
+    doLast {
+        val files = source.asFileTree.files
+        val topics = source.file("topics.tsv").asFile
+        val industries = source.file("industries.tsv").asFile
+        check(files == setOf(topics, industries)) { "Only the two text catalogs may ship in tide/" }
+        val bytes = files.sumOf { it.length() }
+        check(bytes <= 768 * 1024L && topics.length() <= 256 * 1024L) {
+            "Knowledge budget exceeded: $bytes bytes. Split optional topics into separate TSV packs."
+        }
+        check(topics.useLines { it.count() } <= 2048) { "Too many bundled topics" }
+        logger.lifecycle("TIDE offline catalog: $bytes / 786432 bytes")
+    }
+}
+tasks.named("preBuild") { dependsOn(verifyKnowledgeBudget) }
