@@ -531,6 +531,50 @@ class InteractionFlowTest {
         assertEquals("HEADER_CHANGED", decisions.first().reason)
     }
 
+    private fun longNote(
+        title: String,
+        body: String,
+    ): Reading {
+        val entry = frame(title)
+        entry.visibleNodes[1].viewIdResourceName = "app:id/note_title"
+        val paragraph = node(body, 120, 490).apply { viewIdResourceName = "app:id/note_body" }
+        return entry.copy(visibleNodes = entry.visibleNodes + paragraph)
+    }
+
+    @Test
+    fun scrollingBodyNeedsVerifiedAlbumAndFixedToolbar() {
+        val original = longNote("同一个标题", "最开始的内容")
+        val item = note.copy(identity = NoteIdentity.capture(original, kind), albumScrolled = true)
+        val next = longNote("同一个标题", "下一屏新正文")
+        assertEquals(null, item.rejection(next, 3))
+        assertEquals("CONTENT_CHANGED", item.rejection(next, -1))
+        assertEquals("CONTENT_CHANGED", item.rejection(longNote("标题已换", "下一屏新正文"), 3))
+        next.visibleNodes[3].setBoundsInScreen(Rect(815, 900, 905, 950))
+        assertEquals("TOOLBAR_CHANGED", item.rejection(next, 3))
+    }
+
+    @Test
+    fun expandedDescriptionNeedsLongMatchingPrefix() {
+        fun description(text: String) = frame(text).also { it.visibleNodes[1].viewIdResourceName = "app:id/note_desc" }
+        val start = "这是正文开头足够长的一段内容"
+        val entry = NoteIdentity.capture(description("$start…"), kind)
+        val item = note.copy(identity = entry, albumScrolled = true)
+        assertEquals(null, item.rejection(description("${start}展开后面的部分"), 3))
+        assertEquals("CONTENT_CHANGED", item.rejection(description("另一篇完全不同的正文"), 3))
+    }
+
+    @Test
+    fun smallHeaderShiftNeedsSameAuthorAndStableButtons() {
+        val item = note.copy(albumScrolled = true)
+        val after = k60Comments()
+        val author = after.visibleNodes.first()
+        author.setBoundsInScreen(Rect(102, 53, 192, 103))
+        assertEquals(null, item.rejection(after, 3))
+        author.text = "作者乙"
+        assertEquals("HEADER_CHANGED", item.rejection(after, 3))
+        assertEquals("HEADER_MISSING", item.rejection(after.copy(visibleNodes = after.visibleNodes.drop(1)), 3))
+    }
+
     @Test
     fun movedAuthorAndConflictingTitleStillFail() {
         page = k60Comments()

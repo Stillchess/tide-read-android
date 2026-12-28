@@ -11,6 +11,21 @@ class AdRecoveryTest {
     private val ad = Snapshot(PageRecognizer.TARGET, setOf("广告", "返回", "评论"))
 
     @Test
+    fun missingBackRequiresUnambiguousCommentText() {
+        val text = "这条评论提到了广告"
+        val snap = Snapshot(PageRecognizer.TARGET, setOf("说点什么", "回复", text))
+        val fields = listOf("app:id/comment_content" to text)
+        assertEquals(AdEvidence.UNCERTAIN, AdRecovery.classify(snap, true))
+        val quoted = AdRecovery.commentMention(snap, fields)
+        assertTrue(quoted)
+        assertEquals(AdEvidence.MENTION, AdRecovery.classify(snap, true, quoted))
+        assertEquals(AdEvidence.BLOCKED, AdRecovery.classify(snap, false, quoted))
+        assertFalse(AdRecovery.commentMention(snap, fields + ("ad_banner" to text)))
+        assertFalse(AdRecovery.commentMention(snap.copy(labels = snap.labels + "广告"), fields))
+        assertEquals(AdEvidence.PROMOTION, AdRecovery.classify(snap.copy(labels = snap.labels + "立即购买"), true, quoted))
+    }
+
+    @Test
     fun bodyMentionDoesNotTurnDetailIntoPromotion() {
         val note =
             Snapshot(

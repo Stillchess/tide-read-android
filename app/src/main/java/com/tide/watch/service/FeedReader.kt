@@ -150,7 +150,20 @@ internal class FeedReader(private val service: WatchService) {
         val original = FeedCheck.fromVisibleLabels(PageRecognizer.TARGET, labels, selected, hasList)
         val raw = PageRecognizer.recognize(original).screen
         val known = window.id >= 0 && window.id == service.noteActivityWindow
-        val evidence = if (raw == Screen.AD) AdRecovery.classify(original, known) else AdEvidence.NONE
+        val evidence =
+            if (raw == Screen.AD && known) {
+                val fields =
+                    visible.flatMap { node ->
+                        listOfNotNull(node.text, node.contentDescription).map {
+                            node.viewIdResourceName.orEmpty() to it.toString().trim()
+                        }
+                    }
+                AdRecovery.classify(original, true, AdRecovery.commentMention(original, fields))
+            } else if (raw == Screen.AD) {
+                AdEvidence.BLOCKED
+            } else {
+                AdEvidence.NONE
+            }
         if (raw == Screen.AD) Log.i("TideCheck", "adEvidence=$evidence knownNote=$known window=${window.id}")
         val snapshot = if (evidence == AdEvidence.MENTION) AdRecovery.withoutHint(original) else original
         val screen = FeedCheck.classify(snapshot, hasList)

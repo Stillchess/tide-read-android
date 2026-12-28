@@ -16,9 +16,29 @@ internal object AdRecovery {
 
     private const val MAX_PROMOTION_LABEL = 28
 
+    // Only treat an ad word as quoted text when every occurrence is in a comment text node.
+    fun commentMention(
+        snapshot: Snapshot,
+        nodes: List<Pair<String, String>>,
+    ): Boolean {
+        if (!snapshot.labels.any { "说点什么" in it } || !snapshot.labels.any { it == "回复" || "条回复" in it }) return false
+        val mentions = nodes.filter { hint.containsMatchIn(it.second) }
+        val required = snapshot.labels.filter(hint::containsMatchIn)
+        if (mentions.isEmpty() || !mentions.map { it.second }.containsAll(required)) {
+            return false
+        }
+        return mentions.all { (id, text) ->
+            id.substringAfterLast('/') in setOf("comment_content", "comment_text", "reply_content", "reply_text") &&
+                !promotion.containsMatchIn(text) && text !in setOf("广告", "赞助") && text.length >= MIN_COMMENT
+        }
+    }
+
+    private const val MIN_COMMENT = 6
+
     fun classify(
         snapshot: Snapshot,
         knownNote: Boolean,
+        quotedComment: Boolean = false,
     ): AdEvidence {
         if (PageRecognizer.recognize(snapshot).screen != Screen.AD) return AdEvidence.NONE
         val labels = snapshot.labels
@@ -37,7 +57,8 @@ internal object AdRecovery {
         val detail =
             screen == Screen.IMAGE || screen == Screen.VIDEO ||
                 TrialPolicy.explicitIndex(plain.labels) != null || comments
-        return if (back && detail && screen in setOf(Screen.IMAGE, Screen.VIDEO, Screen.UNKNOWN)) {
+        val identified = back || (comments && quotedComment && screen == Screen.UNKNOWN)
+        return if (identified && detail && screen in setOf(Screen.IMAGE, Screen.VIDEO, Screen.UNKNOWN)) {
             AdEvidence.MENTION
         } else {
             AdEvidence.UNCERTAIN
