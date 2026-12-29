@@ -6,7 +6,7 @@
 <p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 <p align="center">
   <a href="https://github.com/Stillchess/tide-read-android/actions/workflows/android.yml"><img src="https://github.com/Stillchess/tide-read-android/actions/workflows/android.yml/badge.svg?branch=feature%2Fr7-interaction" alt="Android CI · feature/r7-interaction"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-137965" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-137965" alt="Apache License 2.0"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-137965" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Kotlin-2.2.10-7651CC" alt="Kotlin 2.2.10">
   <img src="https://img.shields.io/badge/Jetpack-Compose-315E99" alt="Jetpack Compose">
@@ -120,6 +120,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 授权与致谢
 
-潮汐的原创代码与文档采用 [MIT 许可证](LICENSE)。允许使用、修改、分发和商用。分发副本或实质性部分时，请保留版权及许可声明。软件按原样提供，不附带担保。第三方组件与数据遵循各自的条款。
+潮汐的原创代码和文档采用 [Apache License 2.0](LICENSE)，允许商用、修改和分发。再分发时请附上许可证，标明修改过的文件，并按协议保留适用的版权和[署名声明](NOTICE)。第三方组件和数据遵循各自的条款。
+
+此前依据 [MIT 许可证](https://github.com/Stillchess/tide-read-android/blob/27706ef/LICENSE) 获得的授权仍然有效。
 
 界面使用 [Lumo UI](https://www.lumoui.com/) 的部分组件，相关条款见 [LUMO-LICENSE.txt](LUMO-LICENSE.txt)。行业目录依据[国家统计局发布的行业分类表](https://www.stats.gov.cn/sj/tjbz/gmjjhyfl/202501/P020250116506795831658.pdf)整理，内容赛道与关联词由项目维护，非官方分类。

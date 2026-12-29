@@ -6,7 +6,7 @@
 <p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 <p align="center">
   <a href="https://github.com/Stillchess/tide-read-android/actions/workflows/android.yml"><img src="https://github.com/Stillchess/tide-read-android/actions/workflows/android.yml/badge.svg?branch=feature%2Fr7-interaction" alt="Android CI · feature/r7-interaction"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-137965" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-137965" alt="Apache License 2.0"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-137965" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Kotlin-2.2.10-7651CC" alt="Kotlin 2.2.10">
   <img src="https://img.shields.io/badge/Jetpack-Compose-315E99" alt="Jetpack Compose">
@@ -122,6 +122,8 @@ Reproducible bug reports, vocabulary corrections, layout fixes and translations 
 
 ## Licensing and credits
 
-Original TIDE code and documentation are available under the [MIT License](LICENSE). Use, modification, distribution and commercial use are permitted. Include the copyright and permission notices in all copies or substantial portions. The software comes without warranty. Third-party components and data retain their own terms.
+Original TIDE code and documentation are licensed under the [Apache License 2.0](LICENSE). Commercial use, modification and redistribution are permitted. When redistributing, include the license, mark modified files and retain applicable copyright and [attribution notices](NOTICE) as required by the license. Third-party components and data retain their own terms.
+
+Permissions previously granted under the [MIT License](https://github.com/Stillchess/tide-read-android/blob/27706ef/LICENSE) remain valid.
 
 TIDE uses selected [Lumo UI](https://www.lumoui.com/) components. See [LUMO-LICENSE.txt](LUMO-LICENSE.txt) for their terms. The directory draws on the [industry classification published by China's National Bureau of Statistics](https://www.stats.gov.cn/sj/tjbz/gmjjhyfl/202501/P020250116506795831658.pdf). Topic mappings and related terms are project contributions, not official classifications.
