@@ -124,6 +124,4 @@ Reproducible bug reports, vocabulary corrections, layout fixes and translations 
 
 Original TIDE code and documentation are licensed under the [Apache License 2.0](LICENSE). Commercial use, modification and redistribution are permitted. When redistributing, include the license, mark modified files and retain applicable copyright and [attribution notices](NOTICE) as required by the license. Third-party components and data retain their own terms.
 
-Permissions previously granted under the [MIT License](https://github.com/Stillchess/tide-read-android/blob/27706ef/LICENSE) remain valid.
-
-TIDE uses selected [Lumo UI](https://www.lumoui.com/) components. See [LUMO-LICENSE.txt](LUMO-LICENSE.txt) for their terms. The directory draws on the [industry classification published by China's National Bureau of Statistics](https://www.stats.gov.cn/sj/tjbz/gmjjhyfl/202501/P020250116506795831658.pdf). Topic mappings and related terms are project contributions, not official classifications.
+TIDE uses selected [Lumo UI](https://www.lumoui.com/) components. See [Apache License 2.0](LICENSE) for their terms. The directory draws on the [industry classification published by China's National Bureau of Statistics](https://www.stats.gov.cn/sj/tjbz/gmjjhyfl/202501/P020250116506795831658.pdf). Topic mappings and related terms are project contributions, not official classifications.
