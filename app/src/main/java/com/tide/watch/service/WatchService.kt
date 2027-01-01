@@ -196,9 +196,97 @@ internal class WatchService : AccessibilityService() {
     private var takeover = Takeover(0)
     private var rescan = false
     private var paused = false
+    private val keyboardRecovery = KeyboardRecovery()
+    private var keyboardPause = false
+
+    internal fun keyboardVisible() = readNodes { windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } }
+
+    internal fun backFromPage(): Boolean =
+        statusFlow.value.running && !paused && !rescan && !controls.touching &&
+            !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
+
+    private fun resetKeyboard() {
+        keyboardPause = false
+        keyboardRecovery.reset()
+    }
+
+    private fun startKeyboardPause() {
+        if (!paused) togglePause()
+        if (!takeover.active) takeover.keyboard(SystemClock.uptimeMillis())
+        keyboardPause = true
+        showProgress("键盘已弹出 · 等待确认")
+    }
+
+    internal fun commentInput(id: Int) = activeDetail.knownDetail(keyboardRecovery.origin(id))
+
+    private fun safeEditor(frame: Reading): Boolean {
+        val origin = keyboardRecovery.origin(frame.id)
+        val known = activeDetail.knownDetail(if (origin >= 0) origin else frame.id)
+        return KeyboardRecovery.allowed(frame.frame, frame.editor, known, origin >= 0)
+    }
+
+    private fun handleKeyboard(frame: Reading) {
+        if (frame.keyboard && frame.reason == Reason.INPUT && activeDetail.knownDetail(noteActivityWindow)) {
+            val found =
+                keyboardRecovery.identify(
+                    frame.id,
+                    noteActivityWindow,
+                    frame.frame,
+                    frame.editor,
+                    frame.commentWidget,
+                )
+            if (found) trace("commentSource=controls id=${frame.id} note=$noteActivityWindow")
+        }
+        val returned = activeDetail.knownDetail(frame.id) && keyboardRecovery.origin(frame.id) < 0
+        val step =
+            keyboardRecovery.observe(
+                SystemClock.uptimeMillis(),
+                frame.id,
+                frame.keyboard,
+                safeEditor(frame),
+                frame.reason,
+                returned,
+            )
+        trace(
+            "keyboard=$step editor=${frame.editor} ime=${frame.keyboard} origin=${keyboardRecovery.origin(frame.id)}" +
+                " id=${frame.id} reason=${frame.reason} widget=${frame.commentWidget} returned=$returned",
+        )
+        when (step) {
+            KeyboardStep.WAIT -> showProgress("等待评论框收起")
+            KeyboardStep.RESCAN -> togglePause()
+            KeyboardStep.MANUAL -> protectInput()
+            KeyboardStep.HIDE, KeyboardStep.CLOSE_EDITOR -> {
+                if (controls.touching || !paused || !keyboardPause) return
+                val latest = reader.read(false)
+                if (latest.keyboard != frame.keyboard || keyboardVisible() != frame.keyboard) return
+                if (latest.id != frame.id || latest.reason != Reason.INPUT || !safeEditor(latest) ||
+                    (step == KeyboardStep.CLOSE_EDITOR && keyboardRecovery.origin(latest.id) < 0)
+                ) {
+                    protectInput()
+                    return
+                }
+                if (performGlobalAction(GLOBAL_ACTION_BACK)) {
+                    showProgress("正在复核笔记页面")
+                } else {
+                    protectInput()
+                }
+            }
+        }
+    }
+
+    private fun protectInput() {
+        resetKeyboard()
+        takeover.clear()
+        showProgress("已暂停 · 请确认输入内容后点继续")
+    }
 
     private fun outsideTouch(at: Long) {
-        if (!statusFlow.value.running || (paused && !takeover.active)) return
+        if (!statusFlow.value.running) return
+        if (keyboardPause) {
+            takeover.activity(at)
+            return
+        }
+        if (paused && !takeover.active) return
         val accepted = takeover.outside(at, interacting = exitBusy)
         if (exitBusy) trace("interactionOutside=$accepted active=${takeover.active}")
         trace("outsideAccepted=$accepted timed=${takeover.timed}")
@@ -252,6 +340,7 @@ internal class WatchService : AccessibilityService() {
 
     private fun requestToggle() {
         if (!statusFlow.value.running || returnRequest?.isActive == true || homeRequest?.isActive == true) return
+        resetKeyboard()
         val activity = homeActivity?.get()
         if (!paused || activity == null) {
             togglePause()
@@ -331,6 +420,8 @@ internal class WatchService : AccessibilityService() {
         trace("returnHome running=$running paused=$paused")
         if (running) {
             takeover.clear()
+            resetKeyboard()
+            if (!paused) togglePause()
             waitForUser("已暂停 · 返回应用")
         }
         val intent =
@@ -381,6 +472,7 @@ internal class WatchService : AccessibilityService() {
 
     private fun togglePause(started: Long = 0L) {
         if (!statusFlow.value.running) return
+        resetKeyboard()
         controlRevision++
         takeover.clear()
         rescan = true
@@ -454,6 +546,10 @@ internal class WatchService : AccessibilityService() {
             if (name.endsWith("Activity") || name.endsWith("ActivityV2")) {
                 val note = name == "com.xingin.matrix.notedetail.NoteDetailActivity"
                 val targetApp = event.packageName?.toString() == PageRecognizer.TARGET
+                val comment = targetApp && name == "com.xingin.comment.input.ui.NoteCommentActivity"
+                val previous = noteActivityWindow.takeIf { activeDetail.knownDetail(it) } ?: -1
+                keyboardRecovery.activity(event.windowId, comment, previous)
+                if (comment) trace("commentSource=activity id=${event.windowId} note=$previous")
                 noteActivityWindow = if (note && targetApp) event.windowId else -1
                 trace("noteActivityWindow=$noteActivityWindow")
             }
@@ -461,6 +557,12 @@ internal class WatchService : AccessibilityService() {
         if (event == null) return
         if (!statusFlow.value.running || paused) profileObserver.observe(event)
         if (!statusFlow.value.running) return
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+            if (event.packageName?.toString() == PageRecognizer.TARGET && takeover.active) {
+                takeover.activity(event.eventTime)
+            }
+            return
+        }
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_END) {
             takeover.up(event.eventTime)
         }
@@ -524,6 +626,8 @@ internal class WatchService : AccessibilityService() {
         activeDetail = ResumeProbe()
         rescan = false
         requestedAt = 0L
+        resetKeyboard()
+        keyboardRecovery.activity(-1, false, -1)
         takeover = Takeover(config.resumeSeconds)
         takeover.start(SystemClock.uptimeMillis())
         reader.searchTerm = config.searchTerm
@@ -586,6 +690,7 @@ internal class WatchService : AccessibilityService() {
                     try {
                         checkResume()
                     } catch (failure: ReadInterrupted) {
+                        resetKeyboard()
                         trace("resumeRead=${failure.causeCode}")
                         takeover.clear()
                         showProgress("页面读取中断 · 点继续重试")
@@ -623,8 +728,19 @@ internal class WatchService : AccessibilityService() {
     }
 
     private fun checkResume() {
-        if (!paused || !takeover.active || controls.touching) return
-        val remaining = takeover.remaining(SystemClock.uptimeMillis()) ?: return
+        if (controls.touching) return
+        if (!paused && !rescan && keyboardVisible()) {
+            val current = reader.read(false)
+            if (current.keyboard && current.reason == Reason.INPUT) {
+                startKeyboardPause()
+            }
+        }
+        if (!paused || !takeover.active) return
+        val remaining = takeover.remaining(SystemClock.uptimeMillis())
+        if (remaining == null) {
+            if (!takeover.timed && keyboardPause) protectInput()
+            return
+        }
         if (remaining > 0) {
             showProgress("人工接管 · ${remaining}秒")
             return
@@ -632,6 +748,15 @@ internal class WatchService : AccessibilityService() {
         val frame = reader.read(false)
         if (frame.reason == Reason.VERIFY || frame.reason == Reason.LOCKED) {
             finish(frame.reason.message)
+            return
+        }
+        if (keyboardPause || (
+                frame.reason == Reason.INPUT &&
+                    (frame.keyboard || keyboardRecovery.origin(frame.id) >= 0)
+            )
+        ) {
+            if (!keyboardPause) startKeyboardPause()
+            handleKeyboard(frame)
             return
         }
         val screen = frame.frame?.let { PageRecognizer.recognize(it).screen }
@@ -680,8 +805,8 @@ internal class WatchService : AccessibilityService() {
                     if (windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }) return false
                     performGlobalAction(GLOBAL_ACTION_BACK)
                 }
-                ResumeRoute.NOTICE -> performGlobalAction(GLOBAL_ACTION_BACK)
-                ResumeRoute.AUTHOR -> performGlobalAction(GLOBAL_ACTION_BACK)
+                ResumeRoute.NOTICE -> backFromPage()
+                ResumeRoute.AUTHOR -> backFromPage()
                 ResumeRoute.HOME -> openSearch(reader.searchTerm)
                 ResumeRoute.NONE -> false
             }
@@ -1114,7 +1239,7 @@ internal class WatchService : AccessibilityService() {
         if (latest.id != frame.id || !matches(latest) || controls.touching) return false
         previousDetail = null
         val term = reader.searchTerm
-        val sent = if (term.isBlank()) performGlobalAction(GLOBAL_ACTION_BACK) else openSearch(term)
+        val sent = if (term.isBlank()) backFromPage() else openSearch(term)
         trace("previousDetail=${frame.id} sent=$sent search=${term.isNotBlank()}")
         if (sent) showProgress("已切换任务 · 正在返回列表")
         return sent
@@ -1202,7 +1327,11 @@ internal class WatchService : AccessibilityService() {
     internal fun waitForUser(message: String) {
         if (!statusFlow.value.running) return
         trace("waitForUser=$message")
-        if (paused && takeover.active) return
+        if (paused && (takeover.active || keyboardPause)) return
+        if (!paused && keyboardVisible() && reader.read(false).reason == Reason.INPUT) {
+            startKeyboardPause()
+            return
+        }
         takeover.clear()
         if (!paused) togglePause()
         rescan = true
@@ -1232,6 +1361,7 @@ internal class WatchService : AccessibilityService() {
 
     internal fun clickNode(node: android.view.accessibility.AccessibilityNodeInfo): Boolean {
         if (paused || rescan || controls.touching || !statusFlow.value.running) return false
+        if (keyboardVisible()) return false
         val at = SystemClock.uptimeMillis()
         val clicked = readNodes { node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) }
         if (clicked) takeover.nodeClick(at)
@@ -1250,7 +1380,7 @@ internal class WatchService : AccessibilityService() {
                         if (continuation.isActive) continuation.resume(Reason.CANCELLED)
                     }
                 }
-            if (paused || rescan || controls.touching || !statusFlow.value.running) {
+            if (paused || rescan || controls.touching || !statusFlow.value.running || keyboardVisible()) {
                 continuation.resume(Reason.PAUSED)
                 return@suspendCancellableCoroutine
             }

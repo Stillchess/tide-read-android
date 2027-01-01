@@ -120,7 +120,7 @@ internal fun CheckScreen(
         )
     }
     var autoResume by rememberSaveable { mutableStateOf(prefs.getBoolean("automatic", false)) }
-    var idle by rememberSaveable { mutableIntStateOf(prefs.getInt("idle", 25)) }
+    var idle by rememberSaveable { mutableIntStateOf(prefs.getInt("idle", 10)) }
     var error by remember { mutableStateOf("") }
     val term = if (source == 0) "" else terms.getOrNull(index) ?: terms.firstOrNull().orEmpty()
     val ready = packReady && status.connected && target != null && (source == 0 || term.isNotBlank())

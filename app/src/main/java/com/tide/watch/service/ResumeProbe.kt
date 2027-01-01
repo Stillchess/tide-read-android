@@ -20,6 +20,8 @@ internal class ResumeProbe {
         kind = type
     }
 
+    fun knownDetail(id: Int) = id >= 0 && id == window && kind in setOf(DetailKind.IMAGE, DetailKind.VIDEO)
+
     fun matches(
         id: Int,
         reason: Reason,

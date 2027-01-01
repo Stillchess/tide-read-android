@@ -95,6 +95,15 @@ internal class Takeover(private val seconds: Int) {
         if (active && seconds > 0) release = at + seconds * SECOND
     }
 
+    fun keyboard(at: Long) {
+        active = true
+        activity(at)
+    }
+
+    fun activity(at: Long) {
+        if (active && timed && !held) release = maxOf(release ?: 0L, at + seconds * SECOND)
+    }
+
     fun remaining(now: Long): Long? = release?.let { ((it - now).coerceAtLeast(0) + SECOND - 1) / SECOND }
 
     fun clear() {

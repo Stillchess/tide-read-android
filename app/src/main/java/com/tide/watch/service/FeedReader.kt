@@ -20,6 +20,9 @@ internal data class Reading(
     val bounds: Rect = Rect(),
     val id: Int = -1,
     val visibleNodes: List<AccessibilityNodeInfo> = emptyList(),
+    val keyboard: Boolean = false,
+    val editor: EditorState = EditorState.NONE,
+    val commentWidget: Boolean = false,
 ) {
     val bars by lazy(LazyThreadSafetyMode.NONE) {
         visibleNodes.filter { it.className?.toString()?.endsWith("SeekBar") == true }
@@ -77,10 +80,11 @@ internal class FeedReader(private val service: WatchService) {
         val locked =
             service.getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
                 !service.getSystemService(PowerManager::class.java).isInteractive
+        val keyboard = windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         val blocking =
             windows.any {
                 it.layer > (top?.layer ?: -1) && it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
-                    (it.isFocused || it.isActive)
+                    it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD && (it.isFocused || it.isActive)
             }
         val type = top?.type ?: -1
         if (locked || blocking || top == null) {
@@ -91,7 +95,7 @@ internal class FeedReader(private val service: WatchService) {
                 locked -> Reading(Reason.LOCKED)
                 blocking -> Reading(Reason.SYSTEM)
                 top == null -> Reading(Reason.NO_ROOT)
-                else -> inspect(top, starting)
+                else -> inspect(top, starting, keyboard)
             }
         if (reading.frame == null) pendingReturn?.observe(-1, false)
         return reading
@@ -100,6 +104,7 @@ internal class FeedReader(private val service: WatchService) {
     private fun inspect(
         window: AccessibilityWindowInfo,
         starting: Boolean,
+        keyboard: Boolean,
     ): Reading {
         val root = window.root ?: return Reading(Reason.NO_ROOT)
         val app = root.packageName?.toString()
@@ -116,7 +121,11 @@ internal class FeedReader(private val service: WatchService) {
         val selected = mutableSetOf<String>()
         queue.add(root)
         var count = 0
-        var input = false
+        var input = keyboard
+        val commentInput = service.commentInput(window.id)
+        var commentWidget = false
+        val checkWidgets = keyboard || commentInput
+        var editor = EditorState.NONE
         var hasList = false
         val area = Rect()
 
@@ -132,12 +141,24 @@ internal class FeedReader(private val service: WatchService) {
             val node = queue.removeFirst()
             count++
             if (node.isVisibleToUser) {
+                if (checkWidgets && !commentWidget) {
+                    commentWidget = node.className?.toString()?.startsWith("com.xingin.comment.input.") == true
+                }
                 if (node.isScrollable && node.className?.toString()?.endsWith("RecyclerView") == true) {
                     node.getBoundsInScreen(area)
                     if (area.height() > bounds.height() / 2 && area.width() > bounds.width() / 2) hasList = true
                 }
-                if (node.isPassword || node.isEditable && node.isFocused) {
+                if (node.isPassword || node.isEditable && (node.isFocused || commentInput)) {
                     input = true
+                    editor =
+                        if (node.isPassword || editor != EditorState.NONE) {
+                            EditorState.PROTECTED
+                        } else {
+                            val empty = node.isShowingHintText || node.text.isNullOrEmpty()
+                            val fallback = if (node.isShowingHintText) node.text else node.contentDescription
+                            val hint = node.hintText ?: fallback
+                            KeyboardRecovery.editor(empty, hint)
+                        }
                 } else {
                     if (!node.isEditable) visible.add(node)
                     val chosen = node.isSelected
@@ -209,6 +230,6 @@ internal class FeedReader(private val service: WatchService) {
                     " window=${window.id} eligible=$eligible",
             )
         }
-        return Reading(reason, snapshot, bounds, window.id, visible)
+        return Reading(reason, snapshot, bounds, window.id, visible, keyboard, editor, commentWidget)
     }
 }

@@ -38,13 +38,15 @@ internal class AlbumComments {
             snapshot: Snapshot,
             reason: Reason,
         ): Boolean {
-            if (reason != Reason.UNKNOWN || PageRecognizer.recognize(snapshot).screen != Screen.UNKNOWN) return false
             if (!safeNote(snapshot)) return false
+            val screen = PageRecognizer.recognize(snapshot).screen
+            if (reason == Reason.WAIT && screen == Screen.IMAGE) return CommentViewport.empty(snapshot.labels)
+            if (reason != Reason.UNKNOWN || screen != Screen.UNKNOWN) return false
             val labels = snapshot.labels
             return PageSafety.scrolledNote(snapshot, reason, true) ||
                 labels.any {
                     it == "展开回复" || it.startsWith("回复 ") || it.startsWith("回复@") ||
-                        it.startsWith("暂无评论") || it.contains("没有更多评论") ||
+                        it.contains("没有更多评论") ||
                         (it != "评论" && PageSafety.commentButton(it))
                 }
         }

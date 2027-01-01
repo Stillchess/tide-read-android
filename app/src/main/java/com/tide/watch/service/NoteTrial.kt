@@ -1,6 +1,5 @@
 package com.tide.watch.service
 
-import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import com.tide.watch.TideApp
@@ -75,6 +74,10 @@ internal class NoteTrial(
     private var lastIndex: Pair<Int, Int>? = null
     private val resumeProbe = service.activeDetail
     private var playingWindow = -1
+    private var sheetWindow = -1
+
+    private fun pendingVideoSheet(frame: Reading) =
+        playingWindow >= 0 && sheetWindow >= 0 && frame.id == sheetWindow && videoSheet(frame)
 
     private fun priorComments(frame: Reading): Boolean =
         readNodes {
@@ -96,6 +99,7 @@ internal class NoteTrial(
 
     fun listReady() {
         playingWindow = -1
+        sheetWindow = -1
         resumeProbe.remember(-1, DetailKind.UNKNOWN)
         coverCache.clear()
         resumedDetail = false
@@ -186,7 +190,7 @@ internal class NoteTrial(
 
     fun isDetail(frame: Reading): Boolean =
         frame.reason in setOf(Reason.UNKNOWN, Reason.WAIT) &&
-            (priorComments(frame) || inspect(frame)?.windowId == frame.id)
+            (pendingVideoSheet(frame) || priorComments(frame) || inspect(frame)?.windowId == frame.id)
 
     suspend fun resumeDetail(first: Reading): String {
         val window = first.id
@@ -196,6 +200,17 @@ internal class NoteTrial(
         if (!service.serviceMayResume(strategy) || !ready()) return "恢复等待"
         val fresh = reader.read(false)
         if (fresh.id != window) return "窗口变化"
+        if (pendingVideoSheet(first) && pendingVideoSheet(fresh)) {
+            val revision = service.controlRevision
+            if (!service.backFromPage()) return "评论面板未收起"
+            sheetWindow = -1
+            if (!awaitVideoReturn(playingWindow, revision)) return "请确认视频评论页"
+            if (!service.serviceMayResume(strategy) || !ready() || revision != service.controlRevision) {
+                return "等待重新识别"
+            }
+            deferCurrent()
+            return returnToList(playingWindow, sourceWindow, null, true)
+        }
         if (priorComments(first) && priorComments(fresh)) return resumeComments(window)
         val detail = inspect(fresh) ?: return "页面待确认"
         if (detail.windowId != window) return "窗口变化"
@@ -327,7 +342,7 @@ internal class NoteTrial(
     ): String {
         albumComments.clear()
         canRecover = false
-        if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) return "返回未成功"
+        if (!service.backFromPage()) return "返回未成功"
         android.util.Log.i("TideTrial", "backSent=true detail=$detailId source=$window")
         if (reader.searchTerm.isNotBlank()) fallback = SearchFallback(window, detailId)
         reader.awaitSearchReturn(window)
@@ -405,7 +420,7 @@ internal class NoteTrial(
         canRecover = false
         albumComments.clear()
         pendingKey?.let(failed::remember)
-        if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) return false
+        if (!service.backFromPage()) return false
         reader.awaitSearchReturn(sourceWindow)
         val message =
             when {
@@ -438,25 +453,57 @@ internal class NoteTrial(
                 }
             } ?: return true
         if (current.frame?.labels?.let(PageSafety::commentSheet) == true) return true
+        val revision = service.controlRevision
+        if (readNodes {
+                listOfNotNull(button.text, button.contentDescription).any {
+                    CommentViewport.emptyLabel(it.toString())
+                }
+            }
+        ) {
+            return true
+        }
         if (!service.clickNode(button)) return true
         delay(SECOND)
         if (!ready()) return false
-        val sheet = reader.read(false)
-        val labels = sheet.frame?.labels ?: return false
-        if (!PageSafety.commentSheet(labels) || !videoSheet(sheet)) return false
+        val sheet = awaitVideoSheet(revision) ?: return false
+        sheetWindow = sheet.id
         if (!readComments(sheet.id, true) || !ready()) return false
         val after = reader.read(false)
-        if (after.id != sheet.id || !videoSheet(after)) return false
-        if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) return false
-        delay(SECOND)
-        if (!ready()) return false
-        val returned = reader.read(false)
-        return returned.id == window && !videoSheet(returned) && inspect(returned)?.kind == DetailKind.VIDEO
+        if (revision != service.controlRevision || after.id != sheet.id || !videoSheet(after)) return false
+        if (!service.backFromPage()) return false
+        sheetWindow = -1
+        return awaitVideoReturn(window, revision)
+    }
+
+    private suspend fun awaitVideoSheet(revision: Long): Reading? {
+        repeat(SHEET_POLLS) {
+            if (!ready() || revision != service.controlRevision) return null
+            val frame = reader.read(false)
+            if (videoSheet(frame)) return frame
+            if (frame.reason !in setOf(Reason.UNKNOWN, Reason.WAIT, Reason.NO_ROOT)) return null
+            delay(TICK)
+        }
+        return null
+    }
+
+    private suspend fun awaitVideoReturn(
+        window: Int,
+        revision: Long,
+    ): Boolean {
+        repeat(SHEET_POLLS) {
+            delay(TICK)
+            if (!ready() || revision != service.controlRevision) return false
+            val frame = reader.read(false)
+            if (frame.reason !in setOf(Reason.UNKNOWN, Reason.WAIT, Reason.NO_ROOT)) return false
+            if (frame.id == window && !videoSheet(frame) && inspect(frame)?.kind == DetailKind.VIDEO) return true
+        }
+        return false
     }
 
     private fun videoSheet(frame: Reading): Boolean {
         val snapshot = frame.frame ?: return false
         return frame.reason in setOf(Reason.UNKNOWN, Reason.WAIT) &&
+            snapshot.labels.none { it in setOf("发送", "取消", "确认", "首页", "搜索结果", "用户主页", "立即购买") } &&
             PageRecognizer.recognize(snapshot).screen in setOf(Screen.UNKNOWN, Screen.VIDEO) &&
             PageSafety.commentSheet(snapshot.labels)
     }
@@ -522,7 +569,10 @@ internal class NoteTrial(
             snapshot.labels.any { it == "返回" || it == "返回上一页" } ||
                 TrialPolicy.explicitIndex(snapshot.labels) != null
         ) &&
-            snapshot.labels.any { it.contains("条评论") || it == "回复" || it.contains("说点什么") }
+            (
+                snapshot.labels.any { it.contains("条评论") || it == "回复" || it.contains("说点什么") } ||
+                    (AlbumComments.safeNote(snapshot) && CommentViewport.empty(snapshot.labels))
+            )
     }
 
     private fun visibleLines(frame: Reading): List<VisibleLine> {
@@ -556,7 +606,13 @@ internal class NoteTrial(
             if (!video && !commentPage(frame) && !commentWindow(frame, window == service.noteActivityWindow)) {
                 return !moved
             }
-            val step = flow.next(readNodes { visibleLines(frame) })
+            val lines = readNodes { visibleLines(frame) }
+            val step = flow.next(lines)
+            if (step.section == Section.END && lines.any { CommentViewport.emptyLabel(it.text) }) {
+                progress("暂无评论 · 继续浏览")
+                record("暂无评论 · 跳过评论阅读")
+                android.util.Log.i("TideTrial", "comments=EMPTY video=$video")
+            }
             android.util.Log.i("TideTrial", "reading=$step window=$window")
             val message =
                 when (step.section) {
@@ -586,6 +642,7 @@ internal class NoteTrial(
             ) {
                 return false
             }
+            if (latest.frame?.labels?.let(CommentViewport::empty) == true) return true
             val revision = service.controlRevision
             if (!service.scrollComments(latest.bounds) || !ready() || revision != service.controlRevision) return false
             if (album) albumComments.afterScroll(sourceWindow, window)
@@ -1256,6 +1313,7 @@ internal class NoteTrial(
         const val HEADER_PART = 0.14f
         const val AI_MARGIN = 0.03f
         const val FILTER_MARGIN = 0.015f
+        const val SHEET_POLLS = 5
         const val VIDEO_SCROLLS = 3
         const val BODY_MS = 2200L
         const val PAGE_POLLS = 7

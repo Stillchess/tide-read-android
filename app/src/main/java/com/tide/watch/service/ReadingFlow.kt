@@ -22,7 +22,7 @@ internal class ReadingFlow(private val cap: Int, private val video: Boolean) {
         val anchor = header?.top
         val replies = lines.filter { it.text == "回复" && it.top >= (anchor ?: 0) }.distinctBy { it.top }
         val footer = labels.any { it in CommentViewport.endings }
-        val empty = labels.any { it.startsWith("暂无评论") || it == "抢首评" }
+        val empty = CommentViewport.empty(labels)
         if (header != null) total = count.matchEntire(header.text)?.groupValues?.get(1)?.toIntOrNull()
         val prose = lines.filter { it.text.length >= LONG_TEXT && (anchor == null || it.top < anchor) }
         val bodyVisible =

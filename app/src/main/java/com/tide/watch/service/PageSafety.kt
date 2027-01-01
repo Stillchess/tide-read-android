@@ -15,6 +15,9 @@ internal object PageSafety {
     ): Boolean {
         if (snapshot.app != PageRecognizer.TARGET) return false
         val screen = PageRecognizer.recognize(snapshot).screen
+        if (sameActivity && screen == Screen.IMAGE && reason == Reason.WAIT) {
+            return AlbumComments.safeNote(snapshot) && CommentViewport.empty(snapshot.labels)
+        }
         if (screen == Screen.AD && reason == Reason.WAIT && sameActivity) return inlineAdInComments(snapshot)
         if (screen != Screen.UNKNOWN || reason != Reason.UNKNOWN) return false
         val labels = snapshot.labels
@@ -35,12 +38,13 @@ internal object PageSafety {
     }
 
     private val adNavigation = setOf("用户主页", "立即购买", "立即下载", "立即打开", "进入直播间", "商品卡", "了解详情")
-    private val comments = Regex("""(?:共\s*)?\d+\s*条评论|暂无评论|全部评论|抢首评""")
+    private val comments = Regex("""(?:共\s*)?\d+\s*条评论|全部评论""")
     private val button = Regex("""评论(?:[，, ]*\d+(?:\.\d+)?万?)?(?:按钮)?""")
 
     fun commentButton(text: String) = button.matches(text.trim())
 
-    fun commentSheet(labels: Set<String>) = labels.any { comments.matches(it.trim()) }
+    fun commentSheet(labels: Set<String>) =
+        labels.any { comments.matches(it.trim()) || (!commentButton(it) && CommentViewport.emptyLabel(it)) }
 
     fun canReturn(
         snapshot: Snapshot,
